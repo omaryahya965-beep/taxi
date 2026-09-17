@@ -23,6 +23,9 @@ class Command(BaseCommand):
                 "center": Point(35.197, 31.905, srid=4326),
                 "corridor_width_m": 1500,
                 "corridor_validation_enabled": False,
+                # Visually verified against the real traced service area (light-blue
+                # bubble, mask, framing) before being turned on for this service.
+                "area_validation_enabled": True,
                 "request_ttl_min": 20,
                 "ack_ttl_min": 15,
                 "default_zoom": 15.0,
