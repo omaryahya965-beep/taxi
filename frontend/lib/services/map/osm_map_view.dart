@@ -51,6 +51,29 @@ class OsmLiveMapView extends StatefulWidget {
   State<OsmLiveMapView> createState() => _OsmLiveMapViewState();
 }
 
+/// Light blue coverage bubble: readable over map tiles at every zoom.
+const Color _serviceAreaFill = Color(0x2238BDF8);
+const Color _serviceAreaBorder = Color(0x730284C7);
+
+/// The fixed service route, deliberately a different hue from the pickup
+/// route so the two are never confused on the same map.
+const Color _serviceRouteColor = Color(0xCC0F766E);
+
+/// A strong-enough, neutral wash so the outside area unmistakably reads as
+/// inactive territory, while remaining light enough that surrounding streets
+/// stay faintly visible for geographic context.
+const Color _outsideAreaMaskColor = Color(0xB2F5F7FA);
+
+/// One ring comfortably covering the whole world at any pan or zoom, used as
+/// the outer boundary of the outside-area mask (the service area is punched
+/// out of it as a hole). Never touches tile data -- purely a drawn overlay.
+const List<LatLng> _worldMaskRing = [
+  LatLng(-85, -180),
+  LatLng(-85, 180),
+  LatLng(85, 180),
+  LatLng(85, -180),
+];
+
 class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
   final fm.MapController _map = fm.MapController();
   void Function()? _onCameraIdleCallback;
@@ -61,6 +84,7 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
   RouteConfig? _routeSource;
   List<fm.Polyline> _servicePolylines = const [];
   List<fm.Polygon> _areaPolygons = const [];
+  List<fm.Polygon> _outsideMask = const [];
   List<fm.Marker> _officeMarkers = const [];
   final Map<String, (List<MapLatLng>, MapLineStyle, fm.Polyline)> _lineCache = {};
 
@@ -80,6 +104,19 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
   double get _minZoom => widget.routeConfig?.minZoom ?? MapCamera.minZoom;
   double get _maxZoom => widget.routeConfig?.maxZoom ?? MapCamera.maxZoom;
   double get _defaultZoom => widget.routeConfig?.defaultZoom ?? MapCamera.localZoom;
+
+  /// Keeps the camera center from wandering far outside the service-area
+  /// bounds (the same padded bounds used to frame the initial view), so
+  /// unrelated parts of the city are never more than a soft pan away rather
+  /// than the default destination. Edges of the viewport may still show a
+  /// little beyond the bounds at high zoom -- only the center is held.
+  fm.CameraConstraint get _cameraConstraint {
+    final b = widget.routeConfig?.bounds;
+    if (b == null) return const fm.CameraConstraint.unconstrained();
+    return fm.CameraConstraint.containCenter(
+      bounds: fm.LatLngBounds(LatLng(b.swLat, b.swLng), LatLng(b.neLat, b.neLng)),
+    );
+  }
 
   /// Clustering only depends on zoom when there are enough markers to cluster.
   double? get _zoomStep => MarkerClusterer.dependsOnZoom(widget.markers.length)
@@ -207,7 +244,13 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
     } catch (_) {}
   }
 
-  /// Service route (subtle, persistent) and service area (faint corridor).
+  /// Service route and the light-blue service-area bubble beneath it.
+  ///
+  /// The area reads as coverage, not as a drawing: a low-opacity fill so OSM
+  /// streets, labels and landmarks stay readable through it, with a slightly
+  /// darker hairline edge so the zone still has a definite boundary. The route
+  /// line is drawn in a separate, stronger colour on the layer above, so it
+  /// never dissolves into the area it sits in.
   void _refreshServiceLayers() {
     final route = widget.routeConfig;
     if (identical(route, _routeSource)) return;
@@ -223,18 +266,38 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
               if (shape.length >= 3)
                 fm.Polygon(
                   points: [for (final p in shape) LatLng(p.latitude, p.longitude)],
-                  color: const Color(0xFF0F766E).withValues(alpha: 0.06),
-                  borderColor: const Color(0xFF0F766E).withValues(alpha: 0.25),
-                  borderStrokeWidth: 1.0,
+                  color: _serviceAreaFill,
+                  borderColor: _serviceAreaBorder,
+                  borderStrokeWidth: 1.4,
                 ),
+          ];
+    // Everything outside the service area reads as inactive territory: one
+    // huge outer ring (comfortably covering the world at any pan/zoom) with
+    // the service-area shape(s) cut out as holes, so only the area outside
+    // the blue bubble is tinted -- the tiles inside the hole are untouched,
+    // never cropped or re-rendered, just left showing through.
+    final holes = <List<LatLng>>[
+      for (final shape in route?.serviceAreaShapes ?? const [])
+        if (shape.length >= 3) [for (final p in shape) LatLng(p.latitude, p.longitude)],
+    ];
+    _outsideMask = holes.isEmpty
+        ? const []
+        : [
+            fm.Polygon(
+              points: _worldMaskRing,
+              holePointsList: holes,
+              color: _outsideAreaMaskColor,
+            ),
           ];
     _servicePolylines = route == null || route.polylinePoints.length < 2
         ? const []
         : [
             fm.Polyline(
               points: [for (final p in route.polylinePoints) LatLng(p.latitude, p.longitude)],
-              strokeWidth: 4.0,
-              color: const Color(0xFF0F766E).withValues(alpha: 0.55),
+              strokeWidth: 5.0,
+              color: _serviceRouteColor,
+              borderStrokeWidth: 1.5,
+              borderColor: Colors.white.withValues(alpha: 0.85),
             ),
           ];
     // Reference anchor (e.g. dispatch office): a static landmark, never an
@@ -365,6 +428,7 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
                 minZoom: _minZoom,
                 maxZoom: _maxZoom,
                 backgroundColor: const Color(0xFFE8EEF4),
+                cameraConstraint: _cameraConstraint,
                 onPositionChanged: _onPositionChanged,
                 onMapReady: () {
                   _mapReady = true;
@@ -384,6 +448,12 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
                   tileProvider: fm.NetworkTileProvider(abortObsoleteRequests: false),
                   tileDisplay: const fm.TileDisplay.instantaneous(),
                 ),
+                // Directly above the tiles: fades everything outside the
+                // service area without touching a single tile pixel. The
+                // service area itself is a hole in this polygon, so nothing
+                // is drawn over it -- the bubble, route and markers layered
+                // above are never dimmed by this.
+                if (_outsideMask.isNotEmpty) fm.PolygonLayer(polygons: _outsideMask),
                 if (_areaPolygons.isNotEmpty) fm.PolygonLayer(polygons: _areaPolygons),
                 if (_servicePolylines.isNotEmpty) fm.PolylineLayer(polylines: _servicePolylines),
                 if (lines.isNotEmpty) fm.PolylineLayer(polylines: lines),

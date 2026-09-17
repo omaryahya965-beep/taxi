@@ -25,6 +25,15 @@ class EventType:
     PASSENGER_REMOVED = "passenger_removed"
     DRIVER_UPDATED = "driver_updated"
     DRIVER_REMOVED = "driver_removed"
+    # Dispatch: sent to one specific driver, never broadcast to the partition.
+    PASSENGER_OFFER = "passenger_offer"
+    PASSENGER_OFFER_EXPIRED = "passenger_offer_expired"
+    PASSENGER_OFFER_REVOKED = "passenger_offer_revoked"
+    # Dispatch: sent to the waiting passenger only.
+    SEARCHING_DRIVER = "searching_driver"
+    # Dispatch: broadcast to the whole partition -- says only whether *some*
+    # driver now holds a live offer for a request, never which one.
+    PASSENGER_OFFER_STATUS = "passenger_offer_status"
 
 
 class Topic:

@@ -9,6 +9,7 @@ from django.utils import timezone
 from common.choices import validate_direction
 from common.exceptions import Errors
 from common.geo import make_point
+from dispatch import service as dispatch_service
 from realtime.groups import fleet_group, user_group
 from realtime.publisher import EventType, Topic, publish_event, publish_revoke
 from services.models import Service
@@ -28,6 +29,25 @@ def get_driver(user, *, for_update: bool = False) -> Driver:
 
 
 def publish_driver_updated(driver: Driver):
+    """Broadcast this driver's live position, but only while they are
+    physically inside the authoritative service-area polygon.
+
+    The REST fleet endpoint already filters by the same polygon
+    (``Driver.objects.visible``); without this check a driver who wandered
+    outside it would still be pushed live to every socket in the partition
+    until their next snapshot fetch caught up. A driver currently outside is
+    announced as removed instead, using the same event other clients already
+    handle for "no longer visible".
+    """
+    from services.geometry import service_area_polygon
+
+    service = Service.objects.only(
+        "id", "route_geom", "service_area_geom", "service_area_width_m", "map_padding_m", "version"
+    ).get(pk=driver.service_id)
+    polygon = service_area_polygon(service)
+    if polygon is not None and driver.location is not None and not polygon.covers(driver.location):
+        _publish_driver_removed(driver.id, driver.service_id, driver.direction, reason="outside_area")
+        return
     publish_event(
         fleet_group(driver.service_id, driver.direction),
         topic=Topic.FLEET,
@@ -102,6 +122,9 @@ def start_service(user, *, service_id, direction, latitude, longitude, available
         driver.save()
         _record_history(driver, force=True)
         publish_driver_updated(driver)
+    # After commit: a driver who just came online is a new dispatch candidate
+    # for passengers already waiting in this partition.
+    dispatch_service.dispatch_partition(driver.service_id, driver.direction)
     return driver
 
 

@@ -93,7 +93,7 @@ async def main(args):
         status, body = api.call(
             "POST",
             "/api/v1/driver/start-service/",
-            json={"service_id": service_id, "direction": DIRECTION, "latitude": 31.9038, "longitude": 35.2034},
+            json={"service_id": service_id, "direction": DIRECTION, "latitude": 31.9054637, "longitude": 35.2018951},
         )
         check(status == 200 and body["status"] in ("online", "busy"), f"start service {email}")
 
@@ -124,7 +124,24 @@ async def main(args):
     check(status == 201 and req["status"] == "waiting", "wait-here created")
     check(req["latitude"] == PICKUP[0] and req["longitude"] == PICKUP[1], "exact coordinates round-trip")
     added = await expect(driver_ws, "passenger_added", req["id"])
-    check(added["data"]["latitude"] == PICKUP[0], "driver event carries exact pickup point")
+    # Privacy: the partition-wide broadcast never carries an exact point --
+    # only the driver dispatch actually offers the passenger to sees it, over
+    # their own targeted event. driver and driver2 start at identical
+    # coordinates, so either could legitimately win the offer.
+    check(added["data"]["latitude"] is None, "partition broadcast withholds the pickup point")
+    # driver and driver2 start at identical coordinates, so either could
+    # legitimately win the offer; find whichever one actually holds it.
+    status_a, offer_a_check = driver.call("GET", "/api/v1/driver/offer/")
+    status_b, offer_b_check = driver2.call("GET", "/api/v1/driver/offer/")
+    holder_check = offer_a_check if offer_a_check.get("offer") else offer_b_check
+    other_check = offer_b_check if holder_check is offer_a_check else offer_a_check
+    check(status_a == 200 and status_b == 200 and holder_check["offer"] is not None,
+          "exactly one driver holds the offer")
+    check(holder_check["request"]["latitude"] == PICKUP[0],
+          "REST offer endpoint reveals the exact point to its holder")
+    other_offer = other_check.get("offer")
+    check(other_offer is None or other_offer["request_id"] != req["id"],
+          "the other driver does not hold this passenger's offer")
     status, snap = driver.call("GET", "/api/v1/driver/passengers/")
     check(len(snap["results"]) == before + 1, f"driver count {before} -> {before + 1}")
     status, again = passenger.call(
@@ -154,13 +171,33 @@ async def main(args):
     check(all(r["id"] != opposite["id"] for r in snap["results"]), "opposite-direction request absent from snapshot")
     other.call("POST", f"/api/v1/passenger/request/{opposite['id']}/cancel/")
 
-    print("9-10. أنا جاي → passenger sees it; second driver gets conflict")
-    status, ack = driver.call("POST", f"/api/v1/driver/passengers/{req['id']}/acknowledge/")
+    print("9-10. أنا جاي → only the driver dispatch offered the passenger to can accept")
+    # Dispatch picks who may accept, so the script follows the offer rather
+    # than assuming a particular driver won.
+    status, offer_a = driver.call("GET", "/api/v1/driver/offer/")
+    check(status == 200, "offer endpoint")
+    status, offer_b = driver2.call("GET", "/api/v1/driver/offer/")
+    check(status == 200, "offer endpoint (second driver)")
+    holders = [(d, o) for d, o in ((driver, offer_a), (driver2, offer_b))
+               if o.get("offer") and o["offer"]["request_id"] == req["id"]]
+    check(len(holders) == 1, f"exactly one driver holds the offer ({len(holders)})")
+    chosen, offer = holders[0]
+    other = driver2 if chosen is driver else driver
+    print(f"     offered: eta={offer['offer']['eta_seconds']}s "
+          f"distance={offer['offer']['distance_m']}m via {offer['offer']['ranking_source']}")
+
+    status, conflict = other.call("POST", f"/api/v1/driver/passengers/{req['id']}/acknowledge/")
+    check(status == 409 and conflict["error"]["code"] == "not_offered", "un-offered driver is refused")
+
+    status, ack = chosen.call("POST", f"/api/v1/driver/passengers/{req['id']}/acknowledge/")
     check(status == 200 and ack["status"] == "acknowledged", "acknowledge")
     acked = await expect(passenger_ws, "passenger_acknowledged", req["id"])
     check(acked["data"]["acknowledged_driver"]["vehicle_number"] != "", "passenger sees driver vehicle")
-    status, conflict = driver2.call("POST", f"/api/v1/driver/passengers/{req['id']}/acknowledge/")
-    check(status == 409 and conflict["error"]["code"] == "already_acknowledged", "second driver conflict")
+    status, conflict = other.call("POST", f"/api/v1/driver/passengers/{req['id']}/acknowledge/")
+    check(status == 409 and conflict["error"]["code"] in ("already_acknowledged", "not_offered"),
+          "second driver conflict")
+    # The rest of the flow belongs to whichever driver actually won.
+    driver, driver2 = chosen, other
 
     print("pickup navigation: driver route, passenger ETA, authorization")
     status, nav = driver.call("GET", f"/api/v1/navigation/pickup-route/?request_id={req['id']}")

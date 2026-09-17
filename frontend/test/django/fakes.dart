@@ -28,6 +28,7 @@ Map<String, dynamic> requestJson({
   DateTime? expiresAt,
   String? passengerId,
   String? acknowledgedBy,
+  bool hasPendingOffer = false,
 }) {
   final now = DateTime.now().toUtc();
   return {
@@ -44,6 +45,7 @@ Map<String, dynamic> requestJson({
     'cancelled_at': null,
     'created_at': now.subtract(const Duration(minutes: 1)).toIso8601String(),
     'updated_at': (updatedAt ?? now).toIso8601String(),
+    'has_pending_offer': hasPendingOffer,
     'passenger_id': ?passengerId,
   };
 }

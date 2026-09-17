@@ -108,6 +108,10 @@ class PassengerRequest(models.Model):
     cancelled_at = models.DateTimeField(null=True, blank=True)
     expired_at = models.DateTimeField(null=True, blank=True)
 
+    # Set once the server began looking for a driver (see dispatch/service.py).
+    # Offer state itself lives in dispatch.DriverOffer, never on this row.
+    dispatch_started_at = models.DateTimeField(null=True, blank=True)
+
     expires_at = models.DateTimeField()
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

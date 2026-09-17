@@ -128,10 +128,11 @@ restart restore → pickup → cancel broadcast → reconnect resync → revoke)
 
 | Table | Key points |
 |---|---|
-| `services_service` | `route_geom LineString(4326)`, `route_waypoints`, `route_verified`, corridor width/flag, TTLs, zooms, `version` (auto-bumped on config change). DB check: corridor validation requires a verified route. |
-| `drivers_driver` | 1:1 user; `service`, `direction`, `status offline/online/busy`, `location Point(4326)` (GiST), `available_seats`, `last_seen`. DB check: on-shift ⇒ has partition. |
+| `services_service` | `route_geom LineString(4326)`, `service_area_geom MultiLineString(4326)`, `office_point`, `route_waypoints`, `route_verified`, corridor width/flag, `area_validation_enabled`, area width/padding, TTLs, zooms, `version` (auto-bumped on config change). DB check: corridor validation requires a verified route. |
+| `drivers_driver` | 1:1 user; `service`, `direction`, `status offline/online/busy`, `location Point(4326)` (GiST), `available_seats`, `last_seen`, `last_assigned_at` (dispatch fairness). DB check: on-shift ⇒ has partition. |
 | `passengers_guestpassenger` | opaque guest identity; only SHA-256 of the token secret is stored. |
-| `passengers_passengerrequest` | `location Point(4326)` exact (GiST), `status`, `acknowledged_by`, timestamps, `expires_at`. **Partial unique index** `(passenger, service, direction) WHERE status IN (waiting, acknowledged)`. Partial indexes (active rows) for the partition snapshot and expiry job; partial index (terminal rows) for retention. |
+| `passengers_passengerrequest` | `location Point(4326)` exact (GiST), `status`, `acknowledged_by`, `dispatch_started_at`, timestamps, `expires_at`. **Partial unique index** `(passenger, service, direction) WHERE status IN (waiting, acknowledged)`. Partial indexes (active rows) for the partition snapshot and expiry job; partial index (terminal rows) for retention. |
+| `dispatch_driveroffer` | one offer of a request to one driver: `rank`, `eta_seconds`, `distance_m`, `ranking_source`, `status`, `expires_at`. **Partial unique index** `(request) WHERE status = pending` — a request is offered to at most one driver at a time, enforced by PostgreSQL. |
 | `drivers_driverlocationevent` | sparse history (server-throttled), pruned after 7 days. |
 | `drivers_driverreport` | shift reports, pruned after 90 days. |
 
@@ -171,15 +172,18 @@ All errors: `{"error": {"code": "<stable_code>", "message": "<Arabic text>", "de
 | POST | `/api/v1/driver/end-service/` | driver | go offline |
 | POST | `/api/v1/driver/location/` | driver | `{latitude, longitude, available_seats?}` (throttled) |
 | GET | `/api/v1/driver/passengers/?bbox=swLng,swLat,neLng,neLat` | driver | snapshot of the driver's own partition |
-| POST | `/api/v1/driver/passengers/{id}/acknowledge/` | driver | atomic claim (409 `already_acknowledged` for the loser) |
+| GET | `/api/v1/driver/offer/` | driver | the dispatch offer this driver holds (`{offer, request}` or nulls) |
+| POST | `/api/v1/driver/passengers/{id}/acknowledge/` | driver (offer holder) | accept the offered passenger; 409 `not_offered` for anyone else |
+| POST | `/api/v1/driver/passengers/{id}/decline/` | driver (offer holder) | "تخطي": release the offer, dispatch moves to the next driver |
 | POST | `/api/v1/driver/passengers/{id}/pickup/` | driver (claimer) | picked up, seat −1 |
 | POST | `/api/v1/driver/reports/` | driver | shift report |
 | GET | `/api/v1/navigation/pickup-route/?request_id=` | acknowledging driver / owning passenger | road route driver → passenger: `geometry`, `distance_m`, `duration_s`, `origin`, `destination`, `generated_at` |
 
 Frequent error codes: `invalid_coordinates`, `invalid_direction`, `service_not_found`,
-`outside_corridor` (422), `request_not_found`, `request_expired`, `invalid_transition`,
-`already_acknowledged`, `not_request_driver`, `driver_not_active`, `not_a_driver`,
-`invalid_credentials`, `token_not_valid`, `rate_limited` (429), `validation_error`.
+`outside_corridor` (422), `outside_service_area` (422), `request_not_found`, `request_expired`,
+`invalid_transition`, `not_offered` (409), `already_acknowledged`, `not_request_driver`,
+`driver_not_active`, `not_a_driver`, `invalid_credentials`, `token_not_valid`,
+`rate_limited` (429), `validation_error`.
 
 ## 9. Request lifecycle
 
@@ -196,7 +200,10 @@ WAITING ──acknowledge──▶ ACKNOWLEDGED ──pickup──▶ PICKED_UP
 * Reads always filter `expires_at > now`, so expired rows never appear even before the job runs.
   The job (every 30 s) transitions them to EXPIRED and broadcasts `passenger_removed`.
 * Corridor validation (PostGIS geography distance to `route_geom`) runs only when
-  `corridor_validation_enabled` **and** `route_verified`.
+  `corridor_validation_enabled` **and** `route_verified`. Service-area validation is separate and
+  runs only when `area_validation_enabled`: it tests the point against the drawn service-area
+  polygon — the same shape both apps shade — and raises `outside_service_area`.
+* Acknowledging additionally requires holding the live dispatch offer for that request (§13).
 
 ## 10. WebSocket protocol: `ws://<host>/ws/v1/realtime/`
 
@@ -219,6 +226,16 @@ WAITING ──acknowledge──▶ ACKNOWLEDGED ──pickup──▶ PICKED_UP
    types: passenger_added | passenger_updated | passenger_acknowledged |
           passenger_picked_up | passenger_removed (+"reason": cancelled|expired) |
           driver_updated | driver_removed
+
+// targeted dispatch events -- sent to ONE driver's own group, never broadcast
+← {"type":"passenger_offer","topic":"passengers","data":{
+     "offer_id":"…","request_id":"…","rank":1,"eta_seconds":120,"distance_m":650,
+     "ranking_source":"osrm_table","expires_at":"…","request":{…}}}
+← {"type":"passenger_offer_expired","topic":"passengers","reason":"timeout","data":{…}}
+← {"type":"passenger_offer_revoked","topic":"passengers","reason":"cancelled|expired|picked_up","data":{…}}
+
+// sent to the waiting passenger only
+← {"type":"searching_driver","topic":"my_requests","data":{"id":"…","attempt":1}}
 
 → {"action":"ping"}   ← {"type":"pong"}
 ```
@@ -272,11 +289,17 @@ Two different routes, never mixed:
 | `Service.service_area_geom` | optional MultiLineString: the broader network of covered streets around it (e.g. traced from a reference map showing several connected streets, not just one line) | no |
 | `Service.office_point` | optional reference anchor (e.g. dispatch office); shown to both apps as a static landmark, used as the expected first OSRM waypoint | no |
 
-The **service area polygon** (`service_area_geojson`) is `ST_Buffer` of the union of whichever of
-`route_geom` / `service_area_geom` are set, by `service_area_width_m` (default 300 m — use a much
-smaller value, ~20–60 m, once a real street network is traced, since it then only needs to round
-out already-real streets rather than approximate an area from one line). The camera `bounds` add
-`map_padding_m` (default 150 m) on top. Everything is computed in PostGIS on the geography type,
+The **service area polygon** (`service_area_geojson`) is `ST_Buffer` (`quad_segs=8`, so corners are
+smooth rather than faceted) of the union of whichever of `route_geom` / `service_area_geom` are set,
+by `service_area_width_m`. The camera `bounds` add `map_padding_m` on top.
+
+Tuning it is a visual decision, and the two ends of the range both look wrong: a small width
+(≲60 m) hugs each street as a thin ribbon, while a large one (≳400 m) swells into a blob that
+covers streets the service does not serve. The live Ramallah ↔ Khirbat al-Tira service uses
+**200 m** with **250 m** padding, which reads as a soft coverage bubble around the traced streets
+(one connected polygon, ~2.9 km², 182 points) while leaving OSM labels readable underneath. The
+same polygon is what the server tests points against, so the shaded zone and the enforced zone can
+never drift apart. Everything is computed in PostGIS on the geography type,
 cached per `Service.version`, editable in the admin, and used **identically** by passenger and
 driver. None of this rejects passengers: `corridor_width_m` / `corridor_validation_enabled` remain
 the separate (still disabled) validation, gated on `route_verified`.
@@ -309,7 +332,61 @@ request. Throttle scope `pickup_route` (20/min).
 Drivers may send `heading` (0–360°) with `POST /driver/location/`; it is published in
 `driver_updated` so vehicle markers rotate.
 
-## 13. Retention
+## 13. Nearest-driver dispatch
+
+A waiting passenger is not a free-for-all. The server picks who may take them, one driver at a
+time:
+
+```
+"أنا هون"
+   └─▶ PostGIS shortlist (top 5 eligible, nearest first)
+          └─▶ OSRM /table  ── one matrix call for the whole shortlist
+                 └─▶ rank by road ETA
+                        └─▶ offer to #1 only          passenger_offer → that driver
+                               ├─ accept   WAITING → ACKNOWLEDGED
+                               ├─ "تخطي"  ─┐
+                               └─ timeout ─┴─▶ offer to #2 …
+```
+
+**Eligibility** (all in SQL, never filtered in the app): same service, same direction, on shift,
+`last_seen` within `DRIVER_ACTIVE_SECONDS`, `available_seats > 0`, inside the service-area polygon,
+and not already bringing in another passenger.
+
+**Ranking** is by real driving time, not straight-line distance — across a valley or a one-way
+system the closest car can easily be the slowest. `common.osrm.table()` compares the whole
+shortlist in a single request; one `/route` call per driver would be both slower and heavier on
+the router. If OSRM is unavailable the shortlist is still ranked, by geodesic distance, and the
+offer records `ranking_source = straight_line`; the passenger's request is never failed because
+the router is down.
+
+**Fairness** only breaks ties: drivers whose ETAs are within `DISPATCH_FAIRNESS_TIE_SECONDS` of
+each other are treated as equally suitable, and the one idle longest (`Driver.last_assigned_at`)
+goes first. A clearly nearer driver is never overtaken on fairness grounds.
+
+**Exclusivity** is a database guarantee, not a hidden button: `uniq_pending_offer_per_request`
+permits at most one pending offer per request, and `acknowledge_request` refuses any driver who is
+not holding it with 409 `not_offered`. Offer state lives entirely in `dispatch_driveroffer` and
+never touches `acknowledged_by`.
+
+**Hand-off** happens on decline, timeout (`DISPATCH_OFFER_TIMEOUT_SECONDS`, default 15 s), or a
+driver going offline. The scheduler sweeps expired offers and, after
+`DISPATCH_REDISPATCH_INTERVAL_SECONDS`, starts a fresh round for requests left with no live
+offer — so a passenger whose whole shortlist lapsed is retried rather than stranded, and drivers
+who come online later get a turn (`start_service` dispatches waiting passengers immediately).
+Because offers time out in seconds, run the scheduler far more often than the request-expiry
+sweep: `manage.py run_scheduler --interval 5`.
+
+**Terminal states** withdraw any live offer and tell the holding driver
+(`passenger_offer_revoked`), so a cancelled or expired passenger never leaves a card on screen.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `DISPATCH_OFFER_TIMEOUT_SECONDS` | 15 | how long one driver holds an exclusive offer |
+| `DISPATCH_CANDIDATE_POOL_SIZE` | 5 | drivers shortlisted before the OSRM matrix call |
+| `DISPATCH_FAIRNESS_TIE_SECONDS` | 45 | ETA window within which fairness decides |
+| `DISPATCH_REDISPATCH_INTERVAL_SECONDS` | 30 | before a stalled request starts a new round |
+
+## 14. Retention
 
 Periods are defined once in `config/settings.py` (`TRANSPORT`, overridable via environment).
 
@@ -317,7 +394,7 @@ Periods are defined once in `config/settings.py` (`TRANSPORT`, overridable via e
 (24), driver location history older than 7 days, reports older than 90 days, guest sessions idle
 for 30 days with no active request.
 
-## 14. Moving to hosted PostgreSQL
+## 15. Moving to hosted PostgreSQL
 
 Point `DATABASE_URL` at any PostGIS-enabled PostgreSQL (RDS, Cloud SQL, Azure,
 Neon…), run `CREATE EXTENSION postgis;` once as an admin, then `python manage.py migrate`.

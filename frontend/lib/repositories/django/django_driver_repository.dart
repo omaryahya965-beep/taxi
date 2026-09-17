@@ -3,6 +3,7 @@ import 'dart:async';
 import '../../core/constants/app_strings.dart';
 import '../../core/errors/app_exception.dart';
 import '../../core/utils/validators.dart';
+import '../../models/driver_offer.dart';
 import '../../models/enums.dart';
 import '../../models/profile.dart';
 import '../../services/realtime/keyed_realtime_store.dart';
@@ -31,6 +32,11 @@ class DjangoDriverRepository implements DriverRepository {
   StreamController<List<Driver>>? _fleetController;
   SnapshotDeltaSync? _fleetSync;
   Timer? _fleetPrune;
+
+  StreamController<DriverOffer?>? _offerController;
+  StreamSubscription<RealtimeMessage>? _offerMessages;
+  Timer? _offerExpiryTimer;
+  DriverOffer? _offer;
 
   Driver _remember(Map<String, dynamic> json) {
     final driver = DjangoMappers.driver(json, fallbackServiceId: _serviceHint);
@@ -176,6 +182,79 @@ class DjangoDriverRepository implements DriverRepository {
     return _remember(await backend.drivers.endService());
   }
 
+  /// Offers targeted at this driver, from the server's own `passengers` topic.
+  ///
+  /// Nothing here decides who may accept: the offer only exists because the
+  /// server chose this driver, and acknowledging is refused server-side once
+  /// it lapses. The local expiry timer just stops showing a dead card.
+  @override
+  Stream<DriverOffer?> watchOffer() {
+    unawaited(_disposeOfferWatch());
+    final controller = StreamController<DriverOffer?>.broadcast();
+    _offerController = controller;
+
+    void publish(DriverOffer? offer) {
+      _offer = offer;
+      _offerExpiryTimer?.cancel();
+      if (offer != null) {
+        // Drop the card by itself the moment the offer lapses, even if the
+        // expiry event is delayed or lost.
+        _offerExpiryTimer = Timer(offer.remaining, () {
+          if (_offer?.id == offer.id) publish(null);
+        });
+      }
+      if (!controller.isClosed) controller.add(offer);
+    }
+
+    _offerMessages = backend.driverRealtime().messages.listen((message) {
+      switch (message.type) {
+        case 'passenger_offer':
+          final offer = DriverOffer.tryFromJson(message.data);
+          if (offer != null && offer.isLive) publish(offer);
+        case 'passenger_offer_expired':
+        case 'passenger_offer_revoked':
+          if (_offer?.requestId == message.data['request_id']) publish(null);
+        case 'passenger_removed':
+        case 'passenger_picked_up':
+          // The passenger is gone: never keep an offer card for them.
+          if (_offer?.requestId == message.data['id']) publish(null);
+      }
+    });
+
+    // Authoritative snapshot: restores the card after a reconnect or restart.
+    unawaited(() async {
+      try {
+        final body = await backend.drivers.currentOffer();
+        final offer = DriverOffer.tryFromJson(
+          (body['offer'] as Map?)?.cast<String, dynamic>(),
+          request: (body['request'] as Map?)?.cast<String, dynamic>(),
+        );
+        if (!controller.isClosed && (offer == null || offer.isLive)) publish(offer);
+      } catch (_) {
+        // A failed snapshot must not break the dashboard; events still arrive.
+      }
+    }());
+
+    return controller.stream;
+  }
+
+  @override
+  Future<void> declineOffer(String requestId) async {
+    await backend.drivers.declineOffer(requestId);
+  }
+
+  Future<void> _disposeOfferWatch() async {
+    final messages = _offerMessages;
+    final controller = _offerController;
+    _offerMessages = null;
+    _offerController = null;
+    _offerExpiryTimer?.cancel();
+    _offerExpiryTimer = null;
+    _offer = null;
+    await messages?.cancel();
+    await controller?.close();
+  }
+
   @override
   Future<PassengerRequest> acknowledgePassenger(String requestId) async {
     return DjangoMappers.passengerRequest(await backend.drivers.acknowledge(requestId));
@@ -198,6 +277,7 @@ class DjangoDriverRepository implements DriverRepository {
     return () async {
       await sync?.stop();
       await controller?.close();
+      await _disposeOfferWatch();
     }();
   }
 }

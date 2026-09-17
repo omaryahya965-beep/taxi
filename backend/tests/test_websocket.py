@@ -35,8 +35,23 @@ async def subscribe(comm, **payload):
     return await comm.receive_json_from(timeout=3)
 
 
-async def next_event(comm, timeout=3):
-    return await comm.receive_json_from(timeout=timeout)
+# Dispatch emits its own targeted events (offers, "searching for a driver")
+# interleaved with the lifecycle events these tests assert on. They have their
+# own coverage in test_dispatch.py, so they are skipped here by default.
+DISPATCH_EVENTS = {
+    "searching_driver",
+    "passenger_offer",
+    "passenger_offer_expired",
+    "passenger_offer_revoked",
+    "passenger_offer_status",
+}
+
+
+async def next_event(comm, timeout=3, *, include_dispatch=False):
+    while True:
+        message = await comm.receive_json_from(timeout=timeout)
+        if include_dispatch or message.get("type") not in DISPATCH_EVENTS:
+            return message
 
 
 @database_sync_to_async
@@ -83,8 +98,15 @@ async def test_passenger_event_lifecycle_reaches_driver_in_partition():
     assert added["type"] == "passenger_added"
     assert added["topic"] == "passengers"
     assert added["data"]["id"] == str(req.id)
-    assert added["data"]["latitude"] == pytest.approx(TIRA[0])
+    # The partition-wide broadcast never carries an exact point -- only the
+    # driver actually holding the offer sees it, over their own targeted event.
+    assert added["data"]["latitude"] is None
     assert "passenger_id" not in added["data"]
+
+    offered = await next_event(comm, include_dispatch=True)
+    assert offered["type"] == "passenger_offer"
+    assert offered["data"]["request"]["id"] == str(req.id)
+    assert offered["data"]["request"]["latitude"] == pytest.approx(TIRA[0])
 
     await db(lifecycle.acknowledge_request, driver, req.id)
     acked = await next_event(comm)

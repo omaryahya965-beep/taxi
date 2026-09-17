@@ -19,15 +19,17 @@
 ## Request lifecycle
 
 ```
-WAITING ──acknowledge──▶ ACKNOWLEDGED ──pickup──▶ PICKED_UP
+WAITING ──accept the offer──▶ ACKNOWLEDGED ──pickup──▶ PICKED_UP
    ├──cancel──▶ CANCELLED ◀──cancel──┤
    └──expiry──▶ EXPIRED   ◀──expiry──┘
 ```
 
 * One active request per passenger + service + direction: partial unique index in PostgreSQL.
 * "أنا هون" is idempotent; an acknowledged request is never reset to waiting.
-* Acknowledge = `transaction.atomic()` + `select_for_update()`; exactly one driver wins,
-  others get `409 already_acknowledged`. Lock order Driver → Request everywhere.
+* Acknowledge = `transaction.atomic()` + `select_for_update()`, and additionally requires the
+  live dispatch offer for that request: a driver who was not offered the passenger gets
+  `409 not_offered`, one who was beaten to it `409 already_acknowledged`. Lock order
+  Driver → Request everywhere.
 * Reads always filter `expires_at > now`, so expired requests never show even if the job lags.
 
 ## Realtime
@@ -38,6 +40,9 @@ WAITING ──acknowledge──▶ ACKNOWLEDGED ──pickup──▶ PICKED_UP
   expiry job), never by clients.
 * Payloads: add/update/acknowledge carry the request fields drivers need (no passenger identity);
   removals (`passenger_removed`, `passenger_picked_up`) carry only `{id, status, updated_at}`.
+* Dispatch events are targeted, not broadcast: `passenger_offer`, `passenger_offer_expired` and
+  `passenger_offer_revoked` go to the single offered driver's `user_<id>` group, and
+  `searching_driver` goes to the waiting passenger's `guest_<id>` group.
 * Client contract: after every `subscribed` frame (connect, reconnect, re-subscribe after
   revoke) load one REST snapshot, replay deltas buffered meanwhile, then apply deltas keyed by id.
   Removal tombstones stop a stale snapshot from resurrecting a marker.
@@ -47,6 +52,30 @@ WAITING ──acknowledge──▶ ACKNOWLEDGED ──pickup──▶ PICKED_UP
 * One socket per signed-in role; it closes 20 s after its last subscription is removed.
 * No polling: the only timers are local (expiry pruning every 30 s, driver-visibility pruning
   every 30 s, WS ping every 25 s, driver GPS heartbeat check every 15 s).
+
+## Dispatch
+
+```
+"أنا هون" ─▶ PostGIS shortlist (top 5) ─▶ OSRM /table (one call) ─▶ rank by road ETA
+                                                                      └─▶ offer #1 only
+                                                    accept / decline / timeout ─▶ offer #2 …
+```
+
+* Eligibility is decided in SQL: same service and direction, on shift, fresh GPS, seats free,
+  inside the service-area polygon, not already carrying another passenger. Out-of-area drivers and
+  requests are never sent to a client and then hidden there.
+* Ranking uses real driving time from a single OSRM matrix call, never one route call per driver
+  and never straight-line distance alone. A dead router degrades to geodesic ranking
+  (`ranking_source = straight_line`) rather than failing the passenger.
+* Fairness (longest-idle driver first) only orders drivers whose ETAs are already within
+  `DISPATCH_FAIRNESS_TIE_SECONDS`; it never lets a clearly farther driver win.
+* Exclusivity is enforced by the partial unique index `uniq_pending_offer_per_request`, so "only
+  one driver may accept" is a property of the database rather than of the UI. Offer state lives in
+  `dispatch_driveroffer` and is kept separate from `PassengerRequest.acknowledged_by`.
+* Offers lapse after `DISPATCH_OFFER_TIMEOUT_SECONDS`; the scheduler expires them and advances to
+  the next candidate, and restarts a round for requests left unassigned. Because that granularity
+  is seconds, the scheduler runs on a short interval (`--interval 5`).
+* Terminal states (cancel, expiry, pickup) withdraw any live offer and notify the driver.
 
 ## Service map and pickup navigation
 

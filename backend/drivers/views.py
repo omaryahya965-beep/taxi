@@ -10,6 +10,7 @@ from common.geo import parse_bbox
 from common.permissions import IsDriver, IsGuestOrDriver
 from passengers import lifecycle
 from passengers.serializers import DriverViewRequestSerializer
+from services.geometry import service_area_polygon
 from services.models import Service
 
 from . import shift
@@ -80,9 +81,10 @@ class DriverPassengersView(APIView):
         partition = (
             {"service_id": str(driver.service_id), "direction": driver.direction} if driver.is_on_shift else None
         )
+        context = {"viewer_driver_id": driver.id}
         return Response(
             {
-                "results": DriverViewRequestSerializer(requests, many=True).data,
+                "results": DriverViewRequestSerializer(requests, many=True, context=context).data,
                 "partition": partition,
                 "server_time": timezone.now(),
             }
@@ -96,7 +98,8 @@ class AcknowledgeView(APIView):
 
     def post(self, request, pk):
         req = lifecycle.acknowledge_request(request.user, pk)
-        return Response(DriverViewRequestSerializer(req).data)
+        context = {"viewer_driver_id": req.acknowledged_by_id}
+        return Response(DriverViewRequestSerializer(req, context=context).data)
 
 
 class PickupView(APIView):
@@ -106,7 +109,8 @@ class PickupView(APIView):
 
     def post(self, request, pk):
         req = lifecycle.pickup_request(request.user, pk)
-        return Response(DriverViewRequestSerializer(req).data)
+        context = {"viewer_driver_id": req.acknowledged_by_id}
+        return Response(DriverViewRequestSerializer(req, context=context).data)
 
 
 class DriverReportView(APIView):
@@ -125,10 +129,14 @@ class ServiceActiveDriversView(APIView):
     permission_classes = [IsGuestOrDriver]
 
     def get(self, request, pk):
-        if not Service.objects.active().filter(pk=pk).exists():
+        service = Service.objects.active().filter(pk=pk).first()
+        if service is None:
             raise Errors.service_not_found()
         direction = request.query_params.get("direction")
         if direction:
             validate_direction(direction)
-        drivers = Driver.objects.visible(pk, direction).order_by("-last_seen")[:200]
+        drivers = (
+            Driver.objects.visible(pk, direction, area_polygon=service_area_polygon(service))
+            .order_by("-last_seen")[:200]
+        )
         return Response({"results": DriverPublicSerializer(drivers, many=True).data, "server_time": timezone.now()})

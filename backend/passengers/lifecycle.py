@@ -12,16 +12,18 @@ realtime event only after commit. Lock order is always Driver → PassengerReque
 import logging
 from datetime import timedelta
 
-from django.db import IntegrityError, connection, transaction
+from django.db import IntegrityError, connection, models, transaction
 from django.utils import timezone
 
 from common.choices import validate_direction
 from common.exceptions import ApiError, Errors
 from common.geo import make_point
+from dispatch import service as dispatch_service
 from drivers.models import DriverStatus
 from drivers.shift import get_driver, publish_driver_updated
 from realtime.groups import guest_group, passengers_group
 from realtime.publisher import EventType, Topic, publish_event
+from services.geometry import covers_point, service_area_polygon
 from services.models import Service
 
 from .models import ACTIVE_STATUSES, GuestPassenger, PassengerRequest, RequestStatus
@@ -54,6 +56,7 @@ def _expire_locked(req: PassengerRequest, now=None):
     req.status = RequestStatus.EXPIRED
     req.expired_at = now or timezone.now()
     req.save(update_fields=["status", "expired_at", "updated_at"])
+    dispatch_service.cancel_offers(req, "expired")
     _publish(req, EventType.PASSENGER_REMOVED, reason="expired")
 
 
@@ -82,6 +85,19 @@ def _check_corridor(service: Service, point):
         raise Errors.outside_corridor(distance, service.corridor_width_m)
 
 
+def _check_service_area(service: Service, point):
+    """Validate against the drawn service-area polygon.
+
+    Independent of the centerline corridor above: this is the shaded zone both
+    apps render, so a passenger is refused exactly when they are outside what
+    they can see. Off until the area shape has been verified visually.
+    """
+    if not service.area_validation_enabled:
+        return
+    if not covers_point(service, point):
+        raise Errors.outside_service_area()
+
+
 # --- passenger actions --------------------------------------------------------
 
 
@@ -98,6 +114,7 @@ def wait_here(guest: GuestPassenger, *, service_id, direction, latitude, longitu
     if service is None:
         raise Errors.service_not_found()
     _check_corridor(service, point)
+    _check_service_area(service, point)
 
     for _attempt in range(3):
         try:
@@ -121,6 +138,9 @@ def wait_here(guest: GuestPassenger, *, service_id, direction, latitude, longitu
                     existing.expires_at = now + ttl
                     existing.save(update_fields=["location", "expires_at", "updated_at"])
                     _publish(existing, EventType.PASSENGER_UPDATED)
+                    # The broadcast above never carries a location; the driver
+                    # holding the offer (if any) still needs the refreshed point.
+                    dispatch_service.notify_holder_of_request_update(existing)
                     return existing, False
 
                 created = PassengerRequest.objects.create(
@@ -132,7 +152,12 @@ def wait_here(guest: GuestPassenger, *, service_id, direction, latitude, longitu
                     expires_at=now + ttl,
                 )
                 _publish(created, EventType.PASSENGER_ADDED)
-                return created, True
+                created.service = service
+            # Outside the transaction on purpose: ranking candidates calls OSRM
+            # over HTTP, which must never happen while holding a row lock, and
+            # a rolled-back request must never be dispatched.
+            dispatch_service.start_dispatch(created)
+            return created, True
         except IntegrityError:
             # A concurrent "أنا هون" from the same passenger inserted first; loop and return it.
             logger.info("wait_here unique race for guest %s; retrying", guest.pk)
@@ -162,6 +187,7 @@ def cancel_request(guest: GuestPassenger, request_id) -> PassengerRequest:
             req.status = RequestStatus.CANCELLED
             req.cancelled_at = now
             req.save(update_fields=["status", "cancelled_at", "updated_at"])
+            dispatch_service.cancel_offers(req, "cancelled")
             _publish(req, EventType.PASSENGER_REMOVED, reason="cancelled")
             return req
     # Raised after commit so the expiry transition above is persisted.
@@ -207,14 +233,24 @@ def acknowledge_request(user, request_id) -> PassengerRequest:
         elif req.status != RequestStatus.WAITING:
             outcome = "invalid"
         else:
-            service = Service.objects.only("ack_ttl_min").get(pk=req.service_id)
-            req.status = RequestStatus.ACKNOWLEDGED
-            req.acknowledged_by = driver
-            req.acknowledged_at = now
-            req.expires_at = max(req.expires_at, now + timedelta(minutes=service.ack_ttl_min))
-            req.save(update_fields=["status", "acknowledged_by", "acknowledged_at", "expires_at", "updated_at"])
-            _publish(req, EventType.PASSENGER_ACKNOWLEDGED)
-            return req
+            # Dispatch decides who may claim: the request is offered to exactly
+            # one driver at a time, so a second driver racing the same passenger
+            # is refused here, not merely hidden in the app.
+            offer = dispatch_service.pending_offer_for(req, driver)
+            if offer is None:
+                outcome = "not_offered"
+            else:
+                service = Service.objects.only("ack_ttl_min").get(pk=req.service_id)
+                req.status = RequestStatus.ACKNOWLEDGED
+                req.acknowledged_by = driver
+                req.acknowledged_at = now
+                req.expires_at = max(req.expires_at, now + timedelta(minutes=service.ack_ttl_min))
+                req.save(update_fields=["status", "acknowledged_by", "acknowledged_at", "expires_at", "updated_at"])
+                dispatch_service.mark_accepted(offer)
+                _publish(req, EventType.PASSENGER_ACKNOWLEDGED)
+                return req
+    if outcome == "not_offered":
+        raise Errors.not_offered()
     if outcome == "taken":
         raise Errors.already_acknowledged()
     if outcome == "expired":
@@ -243,6 +279,7 @@ def pickup_request(user, request_id) -> PassengerRequest:
         req.status = RequestStatus.PICKED_UP
         req.picked_up_at = now
         req.save(update_fields=["status", "picked_up_at", "updated_at"])
+        dispatch_service.cancel_offers(req, "picked_up")
         _publish(req, EventType.PASSENGER_PICKED_UP)
 
         driver.available_seats = max(driver.available_seats - 1, 0)
@@ -259,9 +296,36 @@ def driver_snapshot(user, *, bbox=None):
     driver = get_driver(user)
     if not driver.is_on_shift:
         return driver, []
+    driver.service = Service.objects.get(pk=driver.service_id)
     qs = PassengerRequest.objects.active().in_partition(driver.service_id, driver.direction)
+    # Out-of-area requests are never sent to the client and then hidden there:
+    # the server is the only thing that decides what is inside the service area.
+    polygon = service_area_polygon(driver.service)
+    if polygon is not None:
+        qs = qs.filter(location__coveredby=polygon)
     if bbox is not None:
         qs = qs.filter(location__intersects=bbox)
+    # One Exists() per row, not a query per row: whether *some* driver holds a
+    # live offer for it (never which one -- see DriverViewRequestSerializer),
+    # and separately whether *this* driver is that holder (which gates
+    # whether their own exact pickup point may be revealed to them).
+    from dispatch.models import DriverOffer, OfferStatus
+
+    qs = qs.annotate(
+        has_pending_offer=models.Exists(
+            DriverOffer.objects.filter(
+                request=models.OuterRef("pk"), status=OfferStatus.PENDING, expires_at__gt=timezone.now()
+            )
+        ),
+        viewer_is_holder=models.Exists(
+            DriverOffer.objects.filter(
+                request=models.OuterRef("pk"),
+                driver_id=driver.id,
+                status=OfferStatus.PENDING,
+                expires_at__gt=timezone.now(),
+            )
+        ),
+    )
     return driver, list(qs.order_by("created_at")[:1000])
 
 

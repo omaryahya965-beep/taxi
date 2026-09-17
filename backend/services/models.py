@@ -17,6 +17,7 @@ VERSIONED_FIELDS = (
     "center",
     "corridor_width_m",
     "corridor_validation_enabled",
+    "area_validation_enabled",
     "service_area_width_m",
     "map_padding_m",
     "request_ttl_min",
@@ -90,6 +91,15 @@ class Service(models.Model):
         "عرض ممر الخدمة (متر)", default=1500, validators=[MinValueValidator(25), MaxValueValidator(20000)]
     )
     corridor_validation_enabled = models.BooleanField("تفعيل التحقق من الممر", default=False)
+
+    # Independent of the centerline corridor above: this validates against the
+    # service-area polygon (the shaded zone both apps draw), not against a
+    # fixed distance from route_geom. Off until the area is visually verified.
+    area_validation_enabled = models.BooleanField(
+        "تفعيل التحقق من منطقة الخدمة",
+        default=False,
+        help_text="يرفض طلب «أنا هون» خارج منطقة الخدمة المرسومة. فعّله بعد التحقق البصري من شكل المنطقة.",
+    )
 
     # Map focus (not passenger validation): the service area is the corridor of
     # streets around the route centerline; the camera frames it plus padding.

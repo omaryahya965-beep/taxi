@@ -53,6 +53,22 @@ class Errors:
         )
 
     @staticmethod
+    def outside_service_area():
+        return ApiError(
+            "outside_service_area",
+            "أنت خارج منطقة الخدمة. اقترب من منطقة السيرفس المظللة على الخريطة ثم حاول مرة أخرى.",
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+        )
+
+    @staticmethod
+    def not_offered():
+        return ApiError(
+            "not_offered",
+            "هذا الراكب معروض على سائق آخر حالياً",
+            status.HTTP_409_CONFLICT,
+        )
+
+    @staticmethod
     def request_not_found():
         return ApiError("request_not_found", "الطلب غير موجود أو انتهى", status.HTTP_404_NOT_FOUND)
 

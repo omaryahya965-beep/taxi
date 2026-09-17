@@ -170,6 +170,16 @@ class DriverApi {
   Future<Map<String, dynamic>> pickup(String requestId) async =>
       _map(await _client.post('/api/v1/driver/passengers/$requestId/pickup/', auth: ApiAuth.driver));
 
+  /// The dispatch offer this driver currently holds, if any. Authoritative
+  /// snapshot behind the realtime offer events (used after a reconnect).
+  Future<Map<String, dynamic>> currentOffer() async =>
+      _map(await _client.get('/api/v1/driver/offer/', auth: ApiAuth.driver));
+
+  /// "تخطي": give the passenger up so the next-best driver is tried.
+  Future<void> declineOffer(String requestId) async {
+    await _client.post('/api/v1/driver/passengers/$requestId/decline/', auth: ApiAuth.driver);
+  }
+
   Future<void> report({required String reportType, double? latitude, double? longitude}) async {
     await _client.post(
       '/api/v1/driver/reports/',

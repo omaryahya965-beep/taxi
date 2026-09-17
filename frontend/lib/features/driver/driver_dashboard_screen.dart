@@ -26,6 +26,8 @@ import '../../services/map/map_zoom_controls.dart';
 import '../../services/map/service_map_view.dart';
 import '../../shared/dialogs/confirm_dialog.dart';
 import '../../shared/empty_states/empty_view.dart';
+import 'widgets/passenger_offer_banner.dart';
+import 'widgets/passenger_offer_card.dart';
 import 'widgets/pickup_navigation_panel.dart';
 
 class DriverDashboardScreen extends ConsumerStatefulWidget {
@@ -58,8 +60,19 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
     final isMine = r.acknowledgedBy == driver?.id;
     final isAcknowledged = r.status == RequestStatus.acknowledged;
     final busy = ref.read(driverControllerProvider).busyRequestIds.contains(r.id);
+    final isOfferedToMe = ref.read(driverControllerProvider).offer?.requestId == r.id;
+    final offerBanner = resolvePassengerOfferBanner(
+      isAcknowledged: isAcknowledged,
+      isOfferedToMe: isOfferedToMe,
+      hasPendingOffer: r.hasPendingOffer,
+    );
 
-    _map?.recenter(MapLatLng(r.latitude, r.longitude), zoom: MapCamera.localZoom);
+    // A sheet is only ever opened from a marker tap, and a marker is only
+    // ever drawn once a location has actually been disclosed to this driver
+    // (see driverMarkersProvider), so this is always non-null in practice.
+    if (r.hasLocation) {
+      _map?.recenter(MapLatLng(r.latitude!, r.longitude!), zoom: MapCamera.localZoom);
+    }
 
     showModalBottomSheet<void>(
       context: context,
@@ -175,7 +188,53 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                   ],
                 ),
                 const SizedBox(height: AppDesignTokens.space20),
-                if (!isAcknowledged)
+                // Dispatch assigns each waiting passenger to one driver at a
+                // time, and accepting is only possible for the passenger
+                // currently offered to this driver. Which banner (if any) to
+                // show is resolved once, from the server's own word on offer
+                // state (`r.hasPendingOffer`), never assumed from "not offered
+                // to me" alone -- see resolvePassengerOfferBanner.
+                if (offerBanner == PassengerOfferBanner.offeredElsewhere)
+                  Container(
+                    padding: const EdgeInsets.all(AppDesignTokens.space12),
+                    decoration: BoxDecoration(
+                      color: AppDesignTokens.surfaceMuted,
+                      borderRadius: AppDesignTokens.br12,
+                    ),
+                    child: const Row(
+                      children: [
+                        Icon(Icons.hourglass_top_rounded, size: 18, color: AppDesignTokens.textSecondary),
+                        SizedBox(width: AppDesignTokens.space8),
+                        Expanded(
+                          child: Text(
+                            'هذا الراكب معروض على سائق آخر حالياً',
+                            style: TextStyle(fontSize: 14, color: AppDesignTokens.textSecondary),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                if (offerBanner == PassengerOfferBanner.searching)
+                  Container(
+                    padding: const EdgeInsets.all(AppDesignTokens.space12),
+                    decoration: BoxDecoration(
+                      color: AppDesignTokens.surfaceMuted,
+                      borderRadius: AppDesignTokens.br12,
+                    ),
+                    child: const Row(
+                      children: [
+                        Icon(Icons.search_rounded, size: 18, color: AppDesignTokens.textSecondary),
+                        SizedBox(width: AppDesignTokens.space8),
+                        Expanded(
+                          child: Text(
+                            'جاري تحديد أقرب سائق لهذا الراكب...',
+                            style: TextStyle(fontSize: 14, color: AppDesignTokens.textSecondary),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                if (offerBanner == PassengerOfferBanner.offeredToMe)
                   SizedBox(
                     height: AppDesignTokens.primaryCtaHeight,
                     child: ElevatedButton.icon(
@@ -298,15 +357,15 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
           break;
         }
       }
-      if (found != null) {
+      if (found != null && found.hasLocation) {
         final origin = _liveHere(session);
         double? distance;
         if (origin != null) {
           distance = GeoUtils.distanceMeters(
             fromLat: origin.latitude,
             fromLng: origin.longitude,
-            toLat: found.latitude,
-            toLng: found.longitude,
+            toLat: found.latitude!,
+            toLng: found.longitude!,
           );
         }
         _openPassengerSheet(found, distanceMeters: distance);
@@ -781,6 +840,7 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                               const SizedBox(height: AppDesignTokens.space16),
 
                               // Pickup navigation (only while driving to an acknowledged passenger)
+                              const _OfferCardSlot(),
                               const PickupNavigationPanel(),
 
                               // Dynamic Unified CTA Button
@@ -993,6 +1053,33 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
             }
           }
         },
+      ),
+    );
+  }
+}
+
+/// Shows the dispatch offer card whenever this driver is holding one.
+///
+/// Watches only the offer slice of the session, so the rest of the dashboard
+/// (map, markers, GPS) does not rebuild when an offer arrives or lapses.
+class _OfferCardSlot extends ConsumerWidget {
+  const _OfferCardSlot();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final offer = ref.watch(driverControllerProvider.select((s) => s.hasLiveOffer ? s.offer : null));
+    if (offer == null) return const SizedBox.shrink();
+    final busy = ref.watch(
+      driverControllerProvider.select((s) => s.busyRequestIds.contains(offer.requestId)),
+    );
+    final controller = ref.read(driverControllerProvider.notifier);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: AppDesignTokens.space12),
+      child: PassengerOfferCard(
+        offer: offer,
+        busy: busy,
+        onAccept: () => controller.acknowledgePassenger(offer.requestId),
+        onDecline: controller.declineOffer,
       ),
     );
   }

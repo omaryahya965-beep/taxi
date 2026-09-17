@@ -48,6 +48,7 @@ INSTALLED_APPS = [
     "passengers",
     "realtime",
     "navigation",
+    "dispatch",
 ]
 
 MIDDLEWARE = [
@@ -217,6 +218,18 @@ NAVIGATION = {
     "PICKUP_ROUTE_CACHE_SECONDS": env.int("PICKUP_ROUTE_CACHE_SECONDS", default=20),
     # A driver position older than this cannot be used as a route origin.
     "DRIVER_LOCATION_MAX_AGE_SECONDS": env.int("DRIVER_LOCATION_MAX_AGE_SECONDS", default=120),
+}
+DISPATCH = {
+    # How long one driver holds an exclusive offer before it passes on.
+    "OFFER_TIMEOUT_SECONDS": env.int("DISPATCH_OFFER_TIMEOUT_SECONDS", default=15),
+    # Drivers shortlisted in PostGIS before the OSRM matrix call.
+    "CANDIDATE_POOL_SIZE": env.int("DISPATCH_CANDIDATE_POOL_SIZE", default=5),
+    # ETAs within this many seconds count as equally good, and only then does
+    # the fairness tie-breaker (longest-idle driver first) apply.
+    "FAIRNESS_TIE_SECONDS": env.int("DISPATCH_FAIRNESS_TIE_SECONDS", default=45),
+    # A request left waiting with no live offer is put through a fresh round
+    # after this long, so drivers who came online later still get a chance.
+    "REDISPATCH_INTERVAL_SECONDS": env.int("DISPATCH_REDISPATCH_INTERVAL_SECONDS", default=30),
 }
 SCHEDULER_EXPIRE_INTERVAL_SECONDS = env.int("SCHEDULER_EXPIRE_INTERVAL_SECONDS", default=30)
 

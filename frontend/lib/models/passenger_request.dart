@@ -14,6 +14,7 @@ class PassengerRequest {
     this.acknowledgedAt,
     this.pickedUpAt,
     this.routeProgress,
+    this.hasPendingOffer = false,
     required this.createdAt,
     required this.updatedAt,
   });
@@ -21,8 +22,14 @@ class PassengerRequest {
   final String id;
   final String passengerId;
   final String serviceId;
-  final double latitude;
-  final double longitude;
+
+  /// The exact pickup point, or null when the server withheld it: a driver
+  /// only ever receives coordinates for a request they hold the active offer
+  /// for (or, once accepted, that they themselves accepted). Every other
+  /// driver sees the request exists but never where it is. The passenger's
+  /// own view of their own request always has both.
+  final double? latitude;
+  final double? longitude;
   final RequestStatus status;
   final Direction? direction;
   final DateTime? expiresAt;
@@ -30,6 +37,12 @@ class PassengerRequest {
   final DateTime? acknowledgedAt;
   final DateTime? pickedUpAt;
   final double? routeProgress;
+
+  /// Whether *some* driver currently holds a live dispatch offer for this
+  /// request. Never says which driver -- that stays private -- so a driver
+  /// who does not hold it can tell "someone else has this right now" apart
+  /// from "nobody has this yet".
+  final bool hasPendingOffer;
   final DateTime createdAt;
   final DateTime updatedAt;
 
@@ -41,6 +54,20 @@ class PassengerRequest {
   }
 
   bool get isActive => status.isActive && !isExpired;
+
+  /// True once a location has actually been disclosed to this viewer.
+  bool get hasLocation => latitude != null && longitude != null;
+
+  /// A null location on the wire means "not disclosed to you", never
+  /// "cleared": a partition-wide broadcast withholds it even for the driver
+  /// who legitimately already knows it from their own targeted offer event or
+  /// accept response. Reapplying such an update must not erase what we
+  /// already legitimately have.
+  PassengerRequest withLocationPreservedFrom(PassengerRequest? previous) {
+    if (hasLocation) return this;
+    if (previous == null || !previous.hasLocation) return this;
+    return copyWith(latitude: previous.latitude, longitude: previous.longitude);
+  }
 
   bool isFresh({DateTime? now, int expiryHours = 2}) {
     if (status != RequestStatus.waiting &&
@@ -60,8 +87,8 @@ class PassengerRequest {
       id: json['id'] as String,
       passengerId: json['passenger_id'] as String,
       serviceId: json['service_id'] as String,
-      latitude: (json['latitude'] as num).toDouble(),
-      longitude: (json['longitude'] as num).toDouble(),
+      latitude: (json['latitude'] as num?)?.toDouble(),
+      longitude: (json['longitude'] as num?)?.toDouble(),
       status: RequestStatusX.fromValue(json['status'] as String?),
       direction: DirectionX.fromValue(json['direction'] as String?),
       expiresAt: DateTime.tryParse(json['expires_at'] as String? ?? ''),
@@ -70,6 +97,7 @@ class PassengerRequest {
           DateTime.tryParse(json['acknowledged_at'] as String? ?? ''),
       pickedUpAt: DateTime.tryParse(json['picked_up_at'] as String? ?? ''),
       routeProgress: (json['route_progress'] as num?)?.toDouble(),
+      hasPendingOffer: json['has_pending_offer'] as bool? ?? false,
       createdAt: DateTime.tryParse(json['created_at'] as String? ?? '') ??
           DateTime.now(),
       updatedAt: DateTime.tryParse(json['updated_at'] as String? ?? '') ??
@@ -90,6 +118,7 @@ class PassengerRequest {
         'acknowledged_at': acknowledgedAt?.toIso8601String(),
         'picked_up_at': pickedUpAt?.toIso8601String(),
         'route_progress': routeProgress,
+        'has_pending_offer': hasPendingOffer,
         'created_at': createdAt.toIso8601String(),
         'updated_at': updatedAt.toIso8601String(),
       };
@@ -102,13 +131,16 @@ class PassengerRequest {
     DateTime? acknowledgedAt,
     DateTime? pickedUpAt,
     double? routeProgress,
+    bool? hasPendingOffer,
+    double? latitude,
+    double? longitude,
   }) {
     return PassengerRequest(
       id: id,
       passengerId: passengerId,
       serviceId: serviceId,
-      latitude: latitude,
-      longitude: longitude,
+      latitude: latitude ?? this.latitude,
+      longitude: longitude ?? this.longitude,
       status: status ?? this.status,
       direction: direction ?? this.direction,
       expiresAt: expiresAt ?? this.expiresAt,
@@ -116,6 +148,7 @@ class PassengerRequest {
       acknowledgedAt: acknowledgedAt ?? this.acknowledgedAt,
       pickedUpAt: pickedUpAt ?? this.pickedUpAt,
       routeProgress: routeProgress ?? this.routeProgress,
+      hasPendingOffer: hasPendingOffer ?? this.hasPendingOffer,
       createdAt: createdAt,
       updatedAt: DateTime.now(),
     );

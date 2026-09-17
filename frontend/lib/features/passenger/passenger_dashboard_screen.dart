@@ -230,7 +230,7 @@ class _PassengerDashboardScreenState
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text(
-              'تم تسجيل موقعك بنجاح! السائقون على المسار يرون طلبك الآن.',
+              'تم تسجيل موقعك. جاري البحث عن أقرب سائق إليك.',
             ),
             backgroundColor: AppDesignTokens.acknowledged,
           ),
@@ -575,7 +575,8 @@ class _PassengerDashboardScreenState
                   ),
                   const SizedBox(width: 8),
                   const Text(
-                    'طلبك نشط على الخط',
+                    'جاري البحث عن أقرب سائق...',
+                    key: ValueKey('searching-driver'),
                     style: TextStyle(
                       fontSize: 16,
                       fontWeight: FontWeight.w800,
@@ -593,7 +594,7 @@ class _PassengerDashboardScreenState
           const Align(
             alignment: Alignment.centerRight,
             child: Text(
-              'موقعك الحالي ظاهر للسائقين العاملين على المسار.',
+              'نختار لك أقرب سائق متاح حسب زمن الوصول الفعلي على الطريق.',
               style: TextStyle(
                 fontSize: 13,
                 color: AppDesignTokens.textSecondary,

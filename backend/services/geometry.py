@@ -18,8 +18,11 @@ Passenger and driver apps both consume these values; nothing is hardcoded client
 
 import json
 
+from django.contrib.gis.geos import GEOSGeometry
 from django.core.cache import cache
 from django.db import connection
+
+from common.geo import SRID_WGS84
 
 # Used for the camera when a service has a center point but no route yet.
 CENTER_ONLY_RADIUS_M = 1000
@@ -39,6 +42,32 @@ def map_geometry(service) -> dict:
     result = _compute(service)
     cache.set(key, result, CACHE_SECONDS)
     return result
+
+
+def service_area_polygon(service):
+    """The service area as a queryable geometry, or ``None`` when undefined.
+
+    Deliberately the *same* polygon ``map_geometry`` hands to the apps: what a
+    user sees shaded on the map is exactly what the server tests points
+    against, so coverage can never disagree between display and enforcement.
+    """
+    key = f"service-area-polygon:{service.pk}:{service.version}"
+    cached = cache.get(key)
+    if cached is not None:
+        return GEOSGeometry(cached, srid=SRID_WGS84) if cached else None
+    geojson = map_geometry(service).get("service_area_geojson")
+    if not geojson:
+        cache.set(key, "", CACHE_SECONDS)
+        return None
+    polygon = GEOSGeometry(json.dumps(geojson), srid=SRID_WGS84)
+    cache.set(key, polygon.hexewkb.decode("ascii"), CACHE_SECONDS)
+    return polygon
+
+
+def covers_point(service, point) -> bool:
+    """True when the service area covers ``point``; True when no area is defined."""
+    polygon = service_area_polygon(service)
+    return True if polygon is None else polygon.covers(point)
 
 
 def _bounds(row):
@@ -65,8 +94,8 @@ def _compute(service) -> dict:
                 f"""
                 WITH s AS (SELECT route_geom, service_area_geom FROM services_service WHERE id = %s),
                      src AS (SELECT ({source_expr})::geography AS g FROM s),
-                     area AS (SELECT ST_Buffer(g, %s, 'quad_segs=4')::geometry AS a FROM src),
-                     focus AS (SELECT ST_Buffer(g, %s, 'quad_segs=4')::geometry AS f FROM src)
+                     area AS (SELECT ST_Buffer(g, %s, 'quad_segs=8')::geometry AS a FROM src),
+                     focus AS (SELECT ST_Buffer(g, %s, 'quad_segs=8')::geometry AS f FROM src)
                 SELECT ST_AsGeoJSON(ST_SimplifyPreserveTopology(area.a, 0.00002), 6),
                        ST_XMin(focus.f), ST_YMin(focus.f), ST_XMax(focus.f), ST_YMax(focus.f),
                        ST_Y(ST_Centroid(ST_Envelope(area.a))), ST_X(ST_Centroid(ST_Envelope(area.a)))

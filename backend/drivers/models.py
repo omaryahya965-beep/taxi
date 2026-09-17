@@ -19,12 +19,19 @@ class DriverQuerySet(models.QuerySet):
     def on_shift(self):
         return self.exclude(status=DriverStatus.OFFLINE).filter(service__isnull=False, direction__isnull=False)
 
-    def visible(self, service_id, direction=None):
-        """Drivers passengers should see: on shift, on this route, reported recently."""
+    def visible(self, service_id, direction=None, *, area_polygon=None):
+        """Drivers passengers should see: on shift, on this route, reported recently.
+
+        ``area_polygon`` (the service area) filters in PostGIS rather than in
+        the app, so a driver who has left the covered streets is never sent to
+        a client at all.
+        """
         cutoff = timezone.now() - timedelta(seconds=settings.TRANSPORT["DRIVER_ACTIVE_SECONDS"])
         qs = self.on_shift().filter(service_id=service_id, last_seen__gte=cutoff, location__isnull=False)
         if direction:
             qs = qs.filter(direction=direction)
+        if area_polygon is not None:
+            qs = qs.filter(location__coveredby=area_polygon)
         return qs
 
 
@@ -50,6 +57,9 @@ class Driver(models.Model):
     heading = models.FloatField("اتجاه الحركة", null=True, blank=True)
     last_seen = models.DateTimeField("آخر ظهور", null=True, blank=True)
     shift_started_at = models.DateTimeField(null=True, blank=True)
+    # Fairness tie-breaker only: among drivers with near-identical road ETA the
+    # one idle longest is offered first (see dispatch/candidates.py).
+    last_assigned_at = models.DateTimeField("آخر إسناد راكب", null=True, blank=True)
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

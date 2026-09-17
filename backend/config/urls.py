@@ -14,4 +14,5 @@ urlpatterns = [
     path("api/v1/passenger/", include("passengers.urls")),
     path("api/v1/driver/", include("drivers.urls")),
     path("api/v1/navigation/", include("navigation.urls")),
+    path("api/v1/", include("dispatch.urls")),
 ]

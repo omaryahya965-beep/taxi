@@ -27,21 +27,24 @@ final passengerMarkersProvider = Provider<MarkerList>((ref) {
           title: AppStringsLocal.currentLocation,
         );
 
-  if (req != null && req.isActive) {
+  // The passenger's own request always carries their own exact point (this
+  // is their own submitted location, never subject to the driver-only
+  // visibility gate); the null check is defensive only.
+  if (req != null && req.isActive && req.hasLocation) {
     final dist = loc == null
         ? double.infinity
         : GeoUtils.distanceMeters(
             fromLat: loc.latitude,
             fromLng: loc.longitude,
-            toLat: req.latitude,
-            toLng: req.longitude,
+            toLat: req.latitude!,
+            toLng: req.longitude!,
           );
     if (userMarker != null && dist >= _duplicateMarkerMeters) markers.add(userMarker);
     // Exact submitted pickup point.
     markers.add(
       MapMarkerData(
         id: req.id,
-        position: MapLatLng(req.latitude, req.longitude),
+        position: MapLatLng(req.latitude!, req.longitude!),
         kind: MapMarkerKind.passenger,
         title: AppStringsLocal.waitingPassenger,
       ),
@@ -87,27 +90,36 @@ final driverMarkersProvider = Provider<MarkerList>((ref) {
       ),
     );
   }
-  // Same collection that drives the waiting count.
+  // Same collection that drives the waiting count. Only a request this
+  // driver holds the active offer for ever has a location to show -- every
+  // other waiting passenger has none (has_pending_offer still says whether
+  // *someone* is on it, for the sheet's own wording), so there is nothing to
+  // put a marker at and no marker is drawn for them.
   for (final r in session.waiting) {
+    if (!r.hasLocation) continue;
     final dirText = r.direction == Direction.aToB
         ? 'إلى الطيرة'
         : (r.direction == Direction.bToA ? 'إلى رام الله' : '');
     markers.add(
       MapMarkerData(
         id: r.id,
-        position: MapLatLng(r.latitude, r.longitude),
+        position: MapLatLng(r.latitude!, r.longitude!),
         kind: MapMarkerKind.passengerWaiting,
         title: AppStringsLocal.waitingPassenger,
         subtitle: dirText.isNotEmpty ? dirText : null,
       ),
     );
   }
+  // Likewise: a passenger already accepted by another driver never carries a
+  // location to this driver, so no "مقبول من سائق آخر" marker is possible
+  // any more -- only this driver's own accepted passenger ever has one.
   for (final r in session.acknowledged) {
+    if (!r.hasLocation) continue;
     final mine = r.acknowledgedBy == me?.id;
     markers.add(
       MapMarkerData(
         id: r.id,
-        position: MapLatLng(r.latitude, r.longitude),
+        position: MapLatLng(r.latitude!, r.longitude!),
         kind: MapMarkerKind.passengerAcknowledged,
         title: mine ? 'راكب قيد الوصول' : 'مقبول من سائق آخر',
         acknowledgedByMe: mine,

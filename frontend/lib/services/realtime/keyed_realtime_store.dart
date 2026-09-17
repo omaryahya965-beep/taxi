@@ -28,6 +28,10 @@ class PassengerRequestStore {
   };
   static const removalEvents = {'passenger_removed', 'passenger_picked_up'};
 
+  /// Carries only `{id, has_pending_offer}` -- a flag patch, not a full
+  /// request payload, so it is applied separately from [addOrUpdateEvents].
+  static const offerStatusEvent = 'passenger_offer_status';
+
   Map<String, PassengerRequest> get items => Map.unmodifiable(_items);
 
   List<PassengerRequest> get values {
@@ -64,6 +68,19 @@ class PassengerRequestStore {
     final id = data['id'] as String?;
     if (id == null) return false;
 
+    if (message.type == offerStatusEvent) {
+      // A flag patch on whatever is already stored: never says which driver
+      // holds the offer, so there is nothing here to reconstruct a full
+      // request from if the item is not already known locally.
+      final hasPending = data['has_pending_offer'] as bool?;
+      final existing = _items[id];
+      if (existing == null || hasPending == null || existing.hasPendingOffer == hasPending) {
+        return false;
+      }
+      _items[id] = existing.copyWith(hasPendingOffer: hasPending);
+      return true;
+    }
+
     if (removalEvents.contains(message.type)) {
       // Removal payloads are minimal ({id, status, updated_at}).
       final updatedAt = DateTime.tryParse(data['updated_at'] as String? ?? '');
@@ -85,7 +102,10 @@ class PassengerRequestStore {
     if (existing != null && existing.updatedAt.isAfter(req.updatedAt)) {
       return false; // out-of-order delivery of an older state
     }
-    _items[id] = req;
+    // A partition-wide broadcast withholds the exact point for anyone but the
+    // offer holder; that must never erase a location this driver legitimately
+    // already has from their own targeted offer/accept response.
+    _items[id] = req.withLocationPreservedFrom(existing);
     return true;
   }
 

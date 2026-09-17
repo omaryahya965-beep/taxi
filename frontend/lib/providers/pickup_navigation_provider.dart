@@ -34,7 +34,12 @@ class PickupTarget {
         chosen = r;
       }
     }
-    return chosen == null ? null : PickupTarget(chosen.id, LatLngPoint(chosen.latitude, chosen.longitude));
+    // This driver's own accepted passenger always has a disclosed location
+    // (see DriverViewRequestSerializer._location_visible): only the location
+    // of *other* drivers' passengers is ever withheld.
+    return chosen == null || !chosen.hasLocation
+        ? null
+        : PickupTarget(chosen.id, LatLngPoint(chosen.latitude!, chosen.longitude!));
   }
 
   @override

@@ -100,11 +100,13 @@ PassengerRequest acknowledgedRequest({String id = 'req-1', String by = 'driver-m
       passengerId: 'guest-1',
     ));
 
-PassengerRequest waitingRequest({String id = 'req-1'}) => DjangoMappers.passengerRequest(requestJson(
+PassengerRequest waitingRequest({String id = 'req-1', bool hasPendingOffer = false}) =>
+    DjangoMappers.passengerRequest(requestJson(
       id: id,
       latitude: passengerPoint.latitude,
       longitude: passengerPoint.longitude,
       passengerId: 'guest-1',
+      hasPendingOffer: hasPendingOffer,
     ));
 
 DriverSession driverSession({

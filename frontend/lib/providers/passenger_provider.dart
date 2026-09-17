@@ -63,24 +63,26 @@ class PassengerSession {
     return r?.center;
   }
 
-  /// Active drivers near the passenger; the driver coming to this passenger is
-  /// always included.
+  /// Active drivers near the passenger.
+  ///
+  /// Once a driver has accepted, only that driver is shown: dispatch has
+  /// already chosen who is coming, and leaving other vehicles on the map made
+  /// it look as though any of them might be the one.
   List<Driver> get nearbyDrivers {
     final origin = mapOrigin;
     final acknowledgedBy = isAcknowledged ? myRequest!.acknowledgedBy : null;
+    if (acknowledgedBy != null) {
+      return drivers.where((d) => d.id == acknowledgedBy && d.latitude != null).toList();
+    }
     if (origin == null) {
       return drivers.where((d) => d.isActiveNow()).toList();
     }
-    final nearby = NearbyFilter.activeDrivers(
+    return NearbyFilter.activeDrivers(
       drivers: drivers,
       fromLat: origin.latitude,
       fromLng: origin.longitude,
       radiusMeters: 12000.0,
     ).map((e) => e.item).toList();
-    if (acknowledgedBy != null && !nearby.any((d) => d.id == acknowledgedBy)) {
-      nearby.addAll(drivers.where((d) => d.id == acknowledgedBy && d.latitude != null));
-    }
-    return nearby;
   }
 
   PassengerSession copyWith({

@@ -57,8 +57,8 @@ class NearbyFilter {
       final meters = GeoUtils.distanceMeters(
         fromLat: fromLat,
         fromLng: fromLng,
-        toLat: r.latitude,
-        toLng: r.longitude,
+        toLat: r.latitude!,
+        toLng: r.longitude!,
       );
       if (meters <= radiusMeters) {
         items.add(NearbyItem(item: r, distanceMeters: meters));

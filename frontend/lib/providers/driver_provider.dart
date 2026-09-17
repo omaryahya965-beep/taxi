@@ -7,6 +7,7 @@ import '../core/errors/app_exception.dart';
 import '../core/utils/gps_write_gate.dart';
 import '../core/utils/navigation_geo.dart';
 import '../core/utils/validators.dart';
+import '../models/driver_offer.dart';
 import '../models/enums.dart';
 import '../models/profile.dart';
 import '../services/location_service.dart';
@@ -19,6 +20,7 @@ class DriverSession {
     this.direction = Direction.aToB,
     this.waiting = const [],
     this.acknowledged = const [],
+    this.offer,
     this.liveGps,
     this.heading,
     this.tracking = false,
@@ -38,6 +40,24 @@ class DriverSession {
   /// so the waiting count and the map markers can never disagree.
   final List<PassengerRequest> waiting;
   final List<PassengerRequest> acknowledged;
+
+  /// The passenger dispatch has offered to this driver, exclusively.
+  /// Null whenever there is nothing this driver is allowed to accept.
+  final DriverOffer? offer;
+
+  /// The offered passenger, resolved against the live realtime store so the
+  /// card follows their latest position rather than the offer's snapshot.
+  PassengerRequest? get offeredRequest {
+    final current = offer;
+    if (current == null) return null;
+    for (final request in waiting) {
+      if (request.id == current.requestId) return request;
+    }
+    final fallback = current.request;
+    return fallback != null && fallback.isActive ? fallback : null;
+  }
+
+  bool get hasLiveOffer => offer != null && offer!.isLive && offeredRequest != null;
   final LatLngPoint? liveGps;
 
   /// Direction of travel for the vehicle marker (degrees from north).
@@ -60,6 +80,8 @@ class DriverSession {
     Direction? direction,
     List<PassengerRequest>? waiting,
     List<PassengerRequest>? acknowledged,
+    DriverOffer? offer,
+    bool clearOffer = false,
     LatLngPoint? liveGps,
     double? heading,
     bool? tracking,
@@ -76,6 +98,7 @@ class DriverSession {
       direction: direction ?? this.direction,
       waiting: waiting ?? this.waiting,
       acknowledged: acknowledged ?? this.acknowledged,
+      offer: clearOffer ? null : (offer ?? this.offer),
       liveGps: liveGps ?? this.liveGps,
       heading: heading ?? this.heading,
       tracking: tracking ?? this.tracking,
@@ -92,6 +115,7 @@ class DriverSession {
 
 class DriverController extends Notifier<DriverSession> {
   StreamSubscription<List<PassengerRequest>>? _waitSub;
+  StreamSubscription<DriverOffer?>? _offerSub;
   StreamSubscription<LatLngPoint>? _gpsSub;
   Timer? _heartbeat;
   final _gate = GpsWriteGate();
@@ -133,6 +157,7 @@ class DriverController extends Notifier<DriverSession> {
         loading: false,
       );
       _listenWaiting(service.id);
+      _listenOffers();
       final perm = await ref.read(locationServiceProvider).checkPermission();
       state = state.copyWith(permission: perm);
       if (perm == LocationPermissionUi.granted) {
@@ -146,6 +171,28 @@ class DriverController extends Notifier<DriverSession> {
         offline: true,
       );
     }
+  }
+
+  void _listenOffers() {
+    unawaited(_offerSub?.cancel());
+    _offerSub = ref.read(driverRepositoryProvider).watchOffer().listen(
+      (offer) {
+        state = offer == null ? state.copyWith(clearOffer: true) : state.copyWith(offer: offer);
+      },
+      // An offer stream problem must never take the dashboard down: without a
+      // card the driver simply sees no passenger to accept.
+      onError: (Object _) => state = state.copyWith(clearOffer: true),
+    );
+  }
+
+  /// "تخطي": hand the passenger back to dispatch for the next driver.
+  Future<void> declineOffer() async {
+    final current = state.offer;
+    if (current == null || state.busyRequestIds.contains(current.requestId)) return;
+    await _withRequestLock(current.requestId, () async {
+      await ref.read(driverRepositoryProvider).declineOffer(current.requestId);
+      if (state.offer?.id == current.id) state = state.copyWith(clearOffer: true);
+    });
   }
 
   void _listenWaiting(String serviceId) {
@@ -282,9 +329,11 @@ class DriverController extends Notifier<DriverSession> {
   Future<void> acknowledgePassenger(String requestId) async {
     await _withRequestLock(requestId, () async {
       final ack = await ref.read(driverRepositoryProvider).acknowledgePassenger(requestId);
+      final consumed = state.offer?.requestId == requestId;
       state = state.copyWith(
         waiting: state.waiting.where((r) => r.id != requestId).toList(),
         acknowledged: [...state.acknowledged.where((r) => r.id != requestId), ack],
+        clearOffer: consumed,
       );
     });
   }
@@ -485,8 +534,11 @@ class DriverController extends Notifier<DriverSession> {
     } else {
       await _stopGps();
       final wait = _waitSub;
+      final offers = _offerSub;
       _waitSub = null;
+      _offerSub = null;
       await wait?.cancel();
+      await offers?.cancel();
       await ref.read(passengerRepositoryProvider).disposeWatch();
     }
   }
@@ -495,10 +547,13 @@ class DriverController extends Notifier<DriverSession> {
     _heartbeat?.cancel();
     _heartbeat = null;
     final wait = _waitSub;
+    final offers = _offerSub;
     final gps = _gpsSub;
     _waitSub = null;
+    _offerSub = null;
     _gpsSub = null;
     await wait?.cancel();
+    await offers?.cancel();
     await gps?.cancel();
     await ref.read(passengerRepositoryProvider).disposeWatch();
     await ref.read(locationServiceProvider).stop();
