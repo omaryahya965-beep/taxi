@@ -1,0 +1,24 @@
+# Core
+Django>=5.2,<5.3
+djangorestframework>=3.16,<3.17
+djangorestframework-simplejwt>=5.5,<6
+django-cors-headers>=4.7,<5
+django-environ>=0.12,<1
+psycopg[binary]>=3.2,<3.3
+
+# Realtime (ASGI + WebSockets)
+channels>=4.2,<5
+channels-redis>=4.2,<5
+daphne>=4.1,<5
+
+# Scheduled jobs
+celery>=5.5,<6
+redis>=5.2,<7
+
+# Route geometry (OSRM HTTP client)
+requests>=2.32,<3
+
+# GeoDjango needs the GDAL + GEOS native libraries.
+#   Linux/macOS: install system packages (e.g. apt install gdal-bin libgdal-dev)
+#   Windows:     pip install the GDAL wheel from https://github.com/cgohlke/geospatial-wheels
+#                (settings auto-detect the bundled gdal.dll / geos_c.dll)

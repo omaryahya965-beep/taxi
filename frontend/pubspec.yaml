@@ -1,0 +1,38 @@
+name: service_map
+description: دليل السيرفسات — ربط الركاب والسائقين على مسار رام الله ↔ خربة الطيرة.
+publish_to: "none"
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.13.2
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  flutter_riverpod: ^2.6.1
+  go_router: ^15.1.2
+  geolocator: ^14.0.1
+  flutter_dotenv: ^5.2.1
+  shared_preferences: ^2.5.3
+  google_fonts: ^6.2.1
+  uuid: ^4.5.1
+  http: ^1.4.0
+  flutter_map: ^8.2.1
+  latlong2: ^0.9.1
+  flutter_secure_storage: ^11.2.0
+  web_socket_channel: ^3.0.3
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - .env
+    - assets/images/
+    - assets/icons/
+    - assets/fonts/

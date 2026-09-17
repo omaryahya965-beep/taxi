@@ -1,0 +1,26 @@
+# Local infrastructure for the Django backend (optional; see README for a no-Docker setup).
+#   docker compose up -d
+# Django itself runs from the virtualenv so code reloads stay fast.
+services:
+  db:
+    image: postgis/postgis:17-3.5
+    environment:
+      POSTGRES_DB: taxi_db
+      POSTGRES_USER: taxi
+      POSTGRES_PASSWORD: taxi_dev_password
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U taxi -d taxi_db"]
+      interval: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+
+volumes:
+  pgdata:

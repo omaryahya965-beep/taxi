@@ -1,0 +1,13 @@
+{
+  "dart.flutterSdkPath": "D:\\flutter",
+  "terminal.integrated.env.windows": {
+    "PUB_CACHE": "D:\\pub-cache",
+    "GRADLE_USER_HOME": "D:\\gradle-home",
+    "TEMP": "D:\\temp",
+    "TMP": "D:\\temp",
+    "Path": "D:\\flutter\\bin;${env:Path}"
+  },
+  "cmake.sourceDirectory": "D:/Taxi/frontend/windows",
+  "java.jdt.ls.java.home": "C:\\Users\\CS NET GAMES1\\jbr",
+  "java.import.gradle.java.home": "C:\\Users\\CS NET GAMES1\\jbr"
+}

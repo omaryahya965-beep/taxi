@@ -1,0 +1,71 @@
+# Environment and secrets
+.env
+frontend/.env
+backend/.env
+**/.env
+android/key.properties
+frontend/android/key.properties
+frontend/android/local.properties
+
+# Miscellaneous
+*.class
+*.log
+*.pyc
+*.swp
+.DS_Store
+.atom/
+.build/
+.buildlog/
+.history
+.svn/
+.swiftpm/
+migrate_working_dir/
+
+# IntelliJ
+*.iml
+*.ipr
+*.iws
+.idea/
+
+# Flutter
+**/doc/api/
+**/ios/Flutter/.last_build_id
+.dart_tool/
+frontend/.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+frontend/.flutter-plugins-dependencies
+.pub-cache/
+.pub/
+**/build/
+/coverage/
+**/ephemeral/
+**/windows/flutter/generated_plugin_registrant.cc
+**/windows/flutter/generated_plugin_registrant.h
+**/windows/flutter/generated_plugins.cmake
+**/linux/flutter/generated_plugin_registrant.cc
+**/linux/flutter/generated_plugin_registrant.h
+**/linux/flutter/generated_plugins.cmake
+
+app.*.symbols
+app.*.map.json
+
+frontend/android/app/debug
+frontend/android/app/profile
+frontend/android/app/release
+
+.widget_preview/
+
+# Django backend
+backend/.venv/
+backend/staticfiles/
+backend/route_previews/
+__pycache__/
+.pytest_cache/
+
+# Local dev stack (portable PostgreSQL/PostGIS + Redis)
+.devstack/
+
+# Local tool temp output
+tmp/
+hs_err_pid*.log

@@ -1,0 +1,14 @@
+{
+  "_note": "TEMPLATE - NOT REAL DATA. This is NOT the primary route (see ramallah_khirbat_al_tira.waypoints.json); it is the broader network of covered streets around Al-Tira and the Ramallah connection shown as red lines on a reference map. Workflow: open geojson.io (or Google My Maps), trace EACH covered street as its own separate LineString feature (do not try to merge them into one line), export as GeoJSON, replace this file's 'features' array with the exported ones, then run: python manage.py import_service_area_geojson --service ramallah-khirbat-al-tira --file services/route_data/ramallah_khirbat_al_tira.service_area.example.geojson -- or paste the same FeatureCollection into the admin's 'service_area_geojson_input' field. This never touches route_verified or corridor_validation_enabled: it only widens the map's service-area focus and camera bounds.",
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {"name": "REPLACE ME: e.g. Al-Tira main street"},
+      "geometry": {
+        "type": "LineString",
+        "coordinates": []
+      }
+    }
+  ]
+}
