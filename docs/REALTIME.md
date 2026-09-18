@@ -7,7 +7,8 @@ not others. Read this before touching `backend/realtime/`,
 or `frontend/lib/services/realtime/`.
 
 This is a presence-only protocol: there is no offer/acknowledge/pickup event
-anymore — see `docs/DISPATCH.md` for what was removed.
+anymore — an earlier dispatch subsystem that had them was fully removed (see
+`docs/CURRENT_STATE.md` "Major architectural change").
 
 ## Protocol: `ws://<host>/ws/v1/realtime/`
 

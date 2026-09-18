@@ -19,8 +19,8 @@ logger = logging.getLogger(__name__)
 
 class EventType:
     """Presence-only protocol. Dispatch/offer/pickup event types were removed
-    with the dispatch subsystem -- see docs/DISPATCH.md for the retired
-    behavior and docs/REALTIME.md for the current event catalogue.
+    with the dispatch subsystem -- see docs/REALTIME.md for the current
+    event catalogue.
     """
 
     PASSENGER_ADDED = "passenger_added"

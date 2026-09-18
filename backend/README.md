@@ -24,7 +24,6 @@ backend/
   drivers/      Driver, DriverLocationEvent, DriverReport, shift logic, driver endpoints
   passengers/   GuestPassenger, PassengerRequest, lifecycle state machine, expiry, retention
   realtime/     WebSocket consumer, group naming, on-commit publisher
-  dispatch/     legacy DriverOffer model only (retained, unused) -- see docs/DISPATCH.md
   tests/        pytest suite (PostGIS + channels)
   scripts/      explain_hot_queries.py (EXPLAIN ANALYZE of hot queries on synthetic data, rolled back)
 ```
@@ -32,7 +31,8 @@ backend/
 This is a presence-only live map, not a ride-dispatch system: a passenger presses
 "أنا هون" to become visible to drivers, and a driver presses "ابدأ السيرفس" to see
 active passengers. There is no driver assignment, offer, claim, or pickup-navigation
-concept -- see `docs/DISPATCH.md` for the retired subsystem and why it was removed.
+concept -- an earlier dispatch subsystem was fully removed, code and schema alike
+(see `docs/CURRENT_STATE.md` "Major architectural change").
 
 ## 1. Prerequisites
 
@@ -128,10 +128,9 @@ pytest -k websocket                     # or any -k filter
 | Table | Key points |
 |---|---|
 | `services_service` | `route_geom LineString(4326)`, `service_area_geom MultiLineString(4326)`, `office_point`, `route_waypoints`, `route_verified`, corridor width/flag, `area_validation_enabled`, area width/padding, TTLs, zooms, `version` (auto-bumped on config change). DB check: corridor validation requires a verified route. |
-| `drivers_driver` | 1:1 user; `service`, `direction`, `status offline/online/busy`, `location Point(4326)` (GiST), `available_seats`, `last_seen`. DB check: on-shift ⇒ has partition. `last_assigned_at` is a legacy dispatch-fairness column, retained but never written. |
+| `drivers_driver` | 1:1 user; `service`, `direction`, `status offline/online/busy`, `location Point(4326)` (GiST), `available_seats`, `last_seen`. DB check: on-shift ⇒ has partition. |
 | `passengers_guestpassenger` | opaque guest identity; only SHA-256 of the token secret is stored. |
-| `passengers_passengerrequest` | `location Point(4326)` exact (GiST), `status` (only `waiting`/`cancelled`/`expired` are written now), timestamps, `expires_at`. **Partial unique index** `(passenger, service, direction) WHERE status IN (waiting, acknowledged)`. Partial indexes (active rows) for the partition snapshot and expiry job; partial index (terminal rows) for retention. `acknowledged_by`, `acknowledged_at`, `picked_up_at`, `dispatch_started_at` are legacy dispatch columns, retained but never written -- see docs/DISPATCH.md. |
-| `dispatch_driveroffer` | **legacy, unused at runtime** (see docs/DISPATCH.md) -- one offer of a request to one driver: `rank`, `eta_seconds`, `distance_m`, `ranking_source`, `status`, `expires_at`. Table and rows are retained for historical inspection only. |
+| `passengers_passengerrequest` | `location Point(4326)` exact (GiST), `status` (`waiting`/`cancelled`/`expired`), timestamps, `expires_at`. **Partial unique index** `(passenger, service, direction) WHERE status = waiting`. Partial indexes (active rows) for the partition snapshot and expiry job; partial index (terminal rows) for retention. |
 | `drivers_driverlocationevent` | sparse history (server-throttled), pruned after 7 days. |
 | `drivers_driverreport` | shift reports, pruned after 90 days. |
 
@@ -195,8 +194,8 @@ WAITING (= active presence) ──cancel (owner)──▶ CANCELLED
   runs only when `area_validation_enabled`: it tests the point against the drawn service-area
   polygon — the same shape both apps shade — and raises `outside_service_area`.
 * There is no driver assignment: every driver in the partition (same service/direction, on shift,
-  inside the service area) sees every active passenger equally. See `docs/DISPATCH.md` for the
-  retired offer/acknowledge/pickup subsystem this replaced.
+  inside the service area) sees every active passenger equally -- an earlier offer/acknowledge/
+  pickup subsystem this replaced has been fully removed.
 
 ## 10. WebSocket protocol: `ws://<host>/ws/v1/realtime/`
 
@@ -259,7 +258,7 @@ Set `OSRM_BASE_URL` to a self-hosted OSRM for production; the public demo server
 ## 12. Map geometry: two independent input geometries
 
 There is one route -- the fixed service line -- shown as visual map context on both apps. There is
-no dynamic pickup route: navigation is not a feature of this product (see docs/DISPATCH.md).
+no dynamic pickup route: navigation is not a feature of this product.
 
 | Field | What it is | Required |
 |---|---|---|

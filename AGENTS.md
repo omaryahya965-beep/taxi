@@ -20,8 +20,9 @@ the whole product:
 
 There is **no driver assignment, offer, claim, or pickup-navigation
 concept** — those existed in an earlier revision and were deliberately
-removed; see `docs/DISPATCH.md` for what was retired and why. Do not
-reintroduce dispatch/matching behavior unless explicitly asked.
+removed (see `docs/CURRENT_STATE.md` "Major architectural change" for what
+was retired and why). Do not reintroduce dispatch/matching behavior unless
+explicitly asked.
 
 Django REST + Channels (WebSocket) backend, PostGIS for all geometry/
 eligibility, Flutter frontend (driver + passenger, same codebase,
@@ -40,7 +41,6 @@ reference to either, it's dead and should be removed, not extended.
 | Running the dev stack, tests, dev-only overrides | `docs/DEV_TESTING.md` |
 | "Is X currently working? What's the latest test count? What's still open?" | `docs/CURRENT_STATE.md` |
 | High-level component map, presence lifecycle, retention, deployment | `docs/ARCHITECTURE.md` |
-| The retired dispatch/offer/pickup-navigation subsystem (historical only) | `docs/DISPATCH.md` |
 | Full backend setup/API reference | `backend/README.md` |
 | Root-level dev quickstart | `README.md` |
 
@@ -93,19 +93,19 @@ misunderstood, not a green light to "fix" the invariant.
    credentials live outside the repo (see `docs/DEV_TESTING.md` for where).
 
 8. **No driver assignment / dispatch / pickup navigation.** This was
-   deliberately removed (`docs/DISPATCH.md`). Do not add nearest-driver
-   matching, ride offers, claiming, or dynamic pickup routing back into the
-   product without an explicit, unambiguous instruction to do so.
+   deliberately removed (see `docs/CURRENT_STATE.md`). Do not add
+   nearest-driver matching, ride offers, claiming, or dynamic pickup routing
+   back into the product without an explicit, unambiguous instruction to do so.
 
-## Legacy, intentionally retained (do not "clean up" without asking)
+## Nothing legacy remains from dispatch
 
-* `dispatch` Django app (`DriverOffer` model + its one migration): kept so
-  existing dev/prod databases don't need a destructive migration. Unused at
-  runtime; read-only in the admin.
-* `PassengerRequest.acknowledged_by` / `acknowledged_at` / `picked_up_at` /
-  `dispatch_started_at` and `Driver.last_assigned_at`: dead columns, never
-  written by current code. A presence row only ever moves
-  `WAITING → CANCELLED` / `WAITING → EXPIRED` now.
+The `dispatch` Django app, the `DriverOffer` table, and the dead
+`PassengerRequest.acknowledged_by`/`acknowledged_at`/`picked_up_at`/
+`dispatch_started_at` and `Driver.last_assigned_at` columns have all been
+**dropped** via proper Django migrations (not edited historical ones) — see
+`docs/CURRENT_STATE.md` "Major architectural change" for exactly how.
+`RequestStatus` is now only `WAITING` / `CANCELLED` / `EXPIRED`. There is no
+retained-but-unused schema to work around any more.
 
 ## Keeping this system alive
 

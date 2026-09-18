@@ -4,8 +4,6 @@ enum MapMarkerKind {
   driver,
   passenger,
   passengerWaiting,
-  passengerAcknowledged,
-  passengerPickedUp,
   user,
 
   /// The signed-in driver's own vehicle (rotates with heading).
@@ -40,9 +38,7 @@ class MapMarkerData {
     this.title,
     this.status,
     this.subtitle,
-    this.acknowledgedByMe = false,
     this.heading,
-    this.highlighted = false,
   });
 
   final String id;
@@ -51,13 +47,9 @@ class MapMarkerData {
   final String? title;
   final String? status;
   final String? subtitle;
-  final bool acknowledgedByMe;
 
   /// Direction of travel in degrees from north; rotates vehicle markers.
   final double? heading;
-
-  /// Emphasised marker (e.g. the driver coming to this passenger).
-  final bool highlighted;
 
   @override
   bool operator ==(Object other) =>
@@ -69,13 +61,10 @@ class MapMarkerData {
           title == other.title &&
           status == other.status &&
           subtitle == other.subtitle &&
-          acknowledgedByMe == other.acknowledgedByMe &&
-          heading == other.heading &&
-          highlighted == other.highlighted;
+          heading == other.heading;
 
   @override
-  int get hashCode =>
-      Object.hash(id, position, kind, title, status, subtitle, acknowledgedByMe, heading, highlighted);
+  int get hashCode => Object.hash(id, position, kind, title, status, subtitle, heading);
 }
 
 /// Read-only marker list with value equality, so providers that recompute an
@@ -110,29 +99,4 @@ class MarkerList extends ListBase<MapMarkerData> {
 
   @override
   int get hashCode => Object.hashAll(_items);
-}
-
-
-enum MapLineStyle {
-  /// Fixed service route: subtle, always visible.
-  serviceRoute,
-
-  /// Driver pickup navigation: strong.
-  pickupNavigation,
-
-  /// Passenger view of the driver's way in: light.
-  pickupPreview,
-
-  /// No road route available (routing failed): dashed straight hint.
-  pickupFallback,
-}
-
-/// A line overlay. [points] identity is used for render caching, so pass the
-/// same list instance while the geometry is unchanged.
-class MapLine {
-  const MapLine({required this.id, required this.points, required this.style});
-
-  final String id;
-  final List<MapLatLng> points;
-  final MapLineStyle style;
 }

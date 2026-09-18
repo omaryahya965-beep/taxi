@@ -106,8 +106,7 @@ def test_database_enforces_single_active_request(service):
     PassengerRequest.objects.create(expires_at=timezone.now() + timedelta(minutes=5), **common)
     with pytest.raises(IntegrityError), transaction.atomic():
         PassengerRequest.objects.create(
-            status=RequestStatus.ACKNOWLEDGED,
-            acknowledged_at=timezone.now(),
+            status=RequestStatus.WAITING,
             expires_at=timezone.now() + timedelta(minutes=5),
             **common,
         )

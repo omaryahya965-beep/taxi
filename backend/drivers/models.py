@@ -57,9 +57,6 @@ class Driver(models.Model):
     heading = models.FloatField("اتجاه الحركة", null=True, blank=True)
     last_seen = models.DateTimeField("آخر ظهور", null=True, blank=True)
     shift_started_at = models.DateTimeField(null=True, blank=True)
-    # Legacy dispatch-fairness column, intentionally retained but never
-    # written anymore -- see docs/DISPATCH.md.
-    last_assigned_at = models.DateTimeField("آخر إسناد راكب", null=True, blank=True)
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

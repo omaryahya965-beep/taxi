@@ -72,19 +72,17 @@ class GuestPassenger(models.Model):
 
 class RequestStatus(models.TextChoices):
     WAITING = "waiting", "بانتظار سائق"
-    ACKNOWLEDGED = "acknowledged", "سائق في الطريق"
-    PICKED_UP = "picked_up", "تم الالتقاط"
     CANCELLED = "cancelled", "ملغى"
     EXPIRED = "expired", "منتهي"
 
 
-ACTIVE_STATUSES = (RequestStatus.WAITING, RequestStatus.ACKNOWLEDGED)
-TERMINAL_STATUSES = (RequestStatus.PICKED_UP, RequestStatus.CANCELLED, RequestStatus.EXPIRED)
+ACTIVE_STATUSES = (RequestStatus.WAITING,)
+TERMINAL_STATUSES = (RequestStatus.CANCELLED, RequestStatus.EXPIRED)
 
 
 class PassengerRequestQuerySet(models.QuerySet):
     def active(self, now=None):
-        """Active = waiting/acknowledged AND not past expiry (even before the expiry job runs)."""
+        """Active = waiting AND not past expiry (even before the expiry job runs)."""
         return self.filter(status__in=ACTIVE_STATUSES, expires_at__gt=now or timezone.now())
 
     def in_partition(self, service_id, direction):
@@ -99,18 +97,6 @@ class PassengerRequest(models.Model):
     # Exact submitted pickup point (no rounding).
     location = models.PointField(srid=4326)
     status = models.CharField(max_length=16, choices=RequestStatus.choices, default=RequestStatus.WAITING)
-
-    # Legacy dispatch-era columns, intentionally retained (not dropped) to
-    # avoid schema churn -- see docs/DISPATCH.md and docs/CURRENT_STATE.md.
-    # The presence-only product never writes to these anymore: a request only
-    # ever moves WAITING -> CANCELLED / EXPIRED now, so ACKNOWLEDGED/PICKED_UP
-    # and these fields are dead at runtime, kept only for old rows.
-    acknowledged_by = models.ForeignKey(
-        "drivers.Driver", on_delete=models.SET_NULL, null=True, blank=True, related_name="acknowledged_requests"
-    )
-    acknowledged_at = models.DateTimeField(null=True, blank=True)
-    picked_up_at = models.DateTimeField(null=True, blank=True)
-    dispatch_started_at = models.DateTimeField(null=True, blank=True)
 
     cancelled_at = models.DateTimeField(null=True, blank=True)
     expired_at = models.DateTimeField(null=True, blank=True)
@@ -129,42 +115,33 @@ class PassengerRequest(models.Model):
             # One active request per passenger + service + direction, enforced by PostgreSQL.
             models.UniqueConstraint(
                 fields=["passenger", "service", "direction"],
-                condition=models.Q(status__in=["waiting", "acknowledged"]),
+                condition=models.Q(status="waiting"),
                 name="uniq_active_request_per_passenger_partition",
             ),
             models.CheckConstraint(condition=models.Q(status__in=RequestStatus.values), name="request_status_valid"),
             models.CheckConstraint(condition=models.Q(direction__in=Direction.values), name="request_direction_valid"),
-            models.CheckConstraint(
-                condition=~models.Q(status__in=["acknowledged", "picked_up"]) | models.Q(acknowledged_at__isnull=False),
-                name="request_acknowledged_has_timestamp",
-            ),
-            models.CheckConstraint(
-                condition=~models.Q(status="picked_up") | models.Q(picked_up_at__isnull=False),
-                name="request_picked_up_has_timestamp",
-            ),
         ]
         # Partial indexes: active rows are a tiny fraction of the table, so the
         # hot paths never touch terminal history.
         #   passenger current request → uniq_active_request_per_passenger_partition
-        #   acknowledged_by           → FK index (also serves ON DELETE SET NULL)
         #   location                  → GiST (spatial_index=True, automatic)
         indexes = [
             # Driver snapshot: one partition's active, unexpired requests.
             models.Index(
                 fields=["service", "direction", "expires_at"],
-                condition=models.Q(status__in=["waiting", "acknowledged"]),
+                condition=models.Q(status="waiting"),
                 name="request_partition_active_idx",
             ),
             # Expiry job: active rows whose expires_at passed.
             models.Index(
                 fields=["expires_at"],
-                condition=models.Q(status__in=["waiting", "acknowledged"]),
+                condition=models.Q(status="waiting"),
                 name="request_active_expiry_idx",
             ),
             # Retention cleanup: old terminal rows.
             models.Index(
                 fields=["updated_at"],
-                condition=models.Q(status__in=["picked_up", "cancelled", "expired"]),
+                condition=models.Q(status__in=["cancelled", "expired"]),
                 name="request_terminal_updated_idx",
             ),
         ]
@@ -174,4 +151,4 @@ class PassengerRequest(models.Model):
 
     @property
     def is_active(self) -> bool:
-        return self.status in ACTIVE_STATUSES and self.expires_at > timezone.now()
+        return self.status == RequestStatus.WAITING and self.expires_at > timezone.now()

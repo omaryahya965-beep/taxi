@@ -17,15 +17,15 @@ def test_one_active_request_is_a_partial_unique_index():
     definition = idx["uniq_active_request_per_passenger_partition"]
     assert "UNIQUE" in definition
     assert "(passenger_id, service_id, direction)" in definition
-    assert "waiting" in definition and "acknowledged" in definition
+    assert "waiting" in definition
 
 
 @pytest.mark.parametrize(
     "name,columns,statuses",
     [
-        ("request_partition_active_idx", "(service_id, direction, expires_at)", ("waiting", "acknowledged")),
-        ("request_active_expiry_idx", "(expires_at)", ("waiting", "acknowledged")),
-        ("request_terminal_updated_idx", "(updated_at)", ("picked_up", "cancelled", "expired")),
+        ("request_partition_active_idx", "(service_id, direction, expires_at)", ("waiting",)),
+        ("request_active_expiry_idx", "(expires_at)", ("waiting",)),
+        ("request_terminal_updated_idx", "(updated_at)", ("cancelled", "expired")),
     ],
 )
 def test_hot_path_indexes_are_partial(name, columns, statuses):

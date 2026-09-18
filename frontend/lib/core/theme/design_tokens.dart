@@ -57,8 +57,6 @@ class AppDesignTokens {
   static const Color waitingBg = Color(0xFFFEF3C7);
   static const Color acknowledged = Color(0xFF059669);
   static const Color acknowledgedBg = Color(0xFFD1FAE5);
-  static const Color pickedUp = Color(0xFF10B981);
-  static const Color pickedUpBg = Color(0xFFECFDF5);
   static const Color offline = Color(0xFF64748B);
   static const Color offlineBg = Color(0xFFF1F5F9);
   static const Color error = Color(0xFFDC2626);

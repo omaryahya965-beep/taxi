@@ -5,8 +5,8 @@
 
 A passenger becomes visible to drivers by pressing "أنا هون" (WAITING) and
 stops being visible by cancelling or expiring. There is no driver assignment,
-offer, or pickup concept -- see docs/DISPATCH.md for the retired dispatch
-subsystem this replaced.
+offer, or pickup concept -- that was an earlier dispatch subsystem, since
+removed entirely.
 
 Every transition runs in a transaction with row locks and publishes its
 realtime event only after commit.

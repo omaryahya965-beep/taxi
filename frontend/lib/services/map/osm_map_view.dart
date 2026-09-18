@@ -15,13 +15,11 @@ import 'marker_clusterer.dart';
 /// Live street map via OpenStreetMap tiles.
 ///
 /// Layers, bottom to top: OSM tiles (streets, labels, buildings), service area
-/// (faint corridor), service route (subtle line), operational lines (pickup
-/// route, strong), markers.
+/// (faint corridor), service route (subtle line), markers.
 ///
 /// Rendering work is cached: route/area layers are rebuilt only when the
-/// RouteConfig changes, operational lines only when their point lists change,
-/// and markers only when the marker set changes or the zoom crosses a
-/// clustering step.
+/// RouteConfig changes, and markers only when the marker set changes or the
+/// zoom crosses a clustering step.
 class OsmLiveMapView extends StatefulWidget {
   const OsmLiveMapView({
     super.key,
@@ -30,7 +28,6 @@ class OsmLiveMapView extends StatefulWidget {
     this.userLocation,
     this.onMarkerTap,
     this.onCreated,
-    this.lines = const [],
     this.onUserGesture,
   });
 
@@ -39,10 +36,6 @@ class OsmLiveMapView extends StatefulWidget {
   final MapLatLng? userLocation;
   final ValueChanged<MapMarkerData>? onMarkerTap;
   final ValueChanged<MapController>? onCreated;
-
-  /// Operational overlays (pickup route). The service route and service area
-  /// come from [routeConfig] and are never mixed with these.
-  final List<MapLine> lines;
 
   /// Called when the user pans/zooms the map by hand.
   final VoidCallback? onUserGesture;
@@ -86,7 +79,6 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
   List<fm.Polygon> _areaPolygons = const [];
   List<fm.Polygon> _outsideMask = const [];
   List<fm.Marker> _officeMarkers = const [];
-  final Map<String, (List<MapLatLng>, MapLineStyle, fm.Polyline)> _lineCache = {};
 
   List<MapMarkerData>? _markerSource;
   double? _markerZoomStep;
@@ -326,25 +318,6 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
           ];
   }
 
-  List<fm.Polyline> _operationalLines() {
-    final result = <fm.Polyline>[];
-    final seen = <String>{};
-    for (final line in widget.lines) {
-      if (line.points.length < 2) continue;
-      seen.add(line.id);
-      final cached = _lineCache[line.id];
-      if (cached != null && identical(cached.$1, line.points) && cached.$2 == line.style) {
-        result.add(cached.$3);
-        continue;
-      }
-      final polyline = styledPolyline(line);
-      _lineCache[line.id] = (line.points, line.style, polyline);
-      result.add(polyline);
-    }
-    _lineCache.removeWhere((id, _) => !seen.contains(id));
-    return result;
-  }
-
   List<fm.Marker> _mapMarkers() {
     final step = _zoomStep;
     if (_markerSource == widget.markers && _markerZoomStep == step) {
@@ -412,7 +385,6 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
   @override
   Widget build(BuildContext context) {
     _refreshServiceLayers();
-    final lines = _operationalLines();
 
     return Directionality(
       textDirection: TextDirection.ltr,
@@ -456,7 +428,6 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
                 if (_outsideMask.isNotEmpty) fm.PolygonLayer(polygons: _outsideMask),
                 if (_areaPolygons.isNotEmpty) fm.PolygonLayer(polygons: _areaPolygons),
                 if (_servicePolylines.isNotEmpty) fm.PolylineLayer(polylines: _servicePolylines),
-                if (lines.isNotEmpty) fm.PolylineLayer(polylines: lines),
                 if (_officeMarkers.isNotEmpty) fm.MarkerLayer(markers: _officeMarkers),
                 fm.MarkerLayer(markers: _mapMarkers()),
                 const fm.SimpleAttributionWidget(source: Text('OpenStreetMap')),
@@ -466,41 +437,6 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
         ),
       ),
     );
-  }
-}
-
-/// Visual hierarchy of line overlays: the pickup route is always stronger than
-/// the service route.
-fm.Polyline styledPolyline(MapLine line) {
-  final points = [for (final p in line.points) LatLng(p.latitude, p.longitude)];
-  switch (line.style) {
-    case MapLineStyle.pickupNavigation:
-      return fm.Polyline(
-        points: points,
-        strokeWidth: 7.0,
-        color: const Color(0xFF2563EB),
-        borderStrokeWidth: 2.5,
-        borderColor: Colors.white,
-      );
-    case MapLineStyle.pickupPreview:
-      return fm.Polyline(
-        points: points,
-        strokeWidth: 4.0,
-        color: const Color(0xFF2563EB).withValues(alpha: 0.45),
-      );
-    case MapLineStyle.pickupFallback:
-      return fm.Polyline(
-        points: points,
-        strokeWidth: 3.0,
-        color: const Color(0xFF2563EB).withValues(alpha: 0.6),
-        pattern: fm.StrokePattern.dashed(segments: const [10, 8]),
-      );
-    case MapLineStyle.serviceRoute:
-      return fm.Polyline(
-        points: points,
-        strokeWidth: 4.0,
-        color: const Color(0xFF0F766E).withValues(alpha: 0.55),
-      );
   }
 }
 
@@ -517,10 +453,6 @@ class MapMarkerIcon extends StatelessWidget {
       case MapMarkerKind.passengerWaiting:
       case MapMarkerKind.passenger:
         return AppDesignTokens.waiting;
-      case MapMarkerKind.passengerAcknowledged:
-        return marker.acknowledgedByMe ? AppDesignTokens.acknowledged : AppDesignTokens.offline;
-      case MapMarkerKind.passengerPickedUp:
-        return AppDesignTokens.pickedUp;
       case MapMarkerKind.driver:
         switch (marker.status) {
           case 'available':
@@ -576,16 +508,7 @@ class MapMarkerIcon extends StatelessWidget {
       );
     }
 
-    final IconData icon;
-    if (marker.kind == MapMarkerKind.driver) {
-      icon = Icons.directions_bus_rounded;
-    } else if (marker.kind == MapMarkerKind.passengerPickedUp) {
-      icon = Icons.check_rounded;
-    } else if (marker.kind == MapMarkerKind.passengerAcknowledged) {
-      icon = marker.acknowledgedByMe ? Icons.check_circle_rounded : Icons.lock_clock;
-    } else {
-      icon = Icons.hail_rounded;
-    }
+    final icon = marker.kind == MapMarkerKind.driver ? Icons.directions_bus_rounded : Icons.hail_rounded;
 
     final circle = Container(
       width: 44,
@@ -593,10 +516,7 @@ class MapMarkerIcon extends StatelessWidget {
       decoration: BoxDecoration(
         color: color,
         shape: BoxShape.circle,
-        border: Border.all(
-          color: marker.highlighted ? const Color(0xFF2563EB) : Colors.white,
-          width: marker.highlighted ? 3.5 : 2.5,
-        ),
+        border: Border.all(color: Colors.white, width: 2.5),
         boxShadow: const [BoxShadow(color: Color(0x33000000), blurRadius: 6, offset: Offset(0, 3))],
       ),
       child: Icon(icon, size: 22, color: Colors.white),

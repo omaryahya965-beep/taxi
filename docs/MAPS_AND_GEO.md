@@ -4,7 +4,7 @@ Owns: the service route (visual context only), the service-area polygon, and
 how both maps are framed and masked. Read this before touching
 `backend/services/geometry.py`, `backend/services/models.py` (geometry
 fields), or `frontend/lib/services/map/`. There is no dynamic pickup
-navigation in this product — see `docs/DISPATCH.md`.
+navigation in this product.
 
 ## Two independent input geometries (never mix these)
 
@@ -24,10 +24,11 @@ room on top. Falls back to a circle around `Service.center` only if neither
 geometry exists yet.
 
 `covers_point(service, point)` is the one function that answers "is this
-point inside the service area" — used identically for driver eligibility
-(`dispatch/candidates.py`), passenger validation (`passengers/lifecycle.py::_check_service_area`),
-and marker-visibility gating (`passengers/lifecycle.py::_broadcast_waiting_location`).
-Never write a second polygon-membership check.
+point inside the service area" — used identically for driver visibility
+(`drivers/models.py::DriverQuerySet.visible`), passenger validation
+(`passengers/lifecycle.py::_check_service_area`), and marker-visibility
+gating (`passengers/lifecycle.py::_broadcast_waiting_location`). Never write
+a second polygon-membership check.
 
 Cached in Redis keyed by `f"...:{service.pk}:{service.version}"` —
 `Service.save()` auto-bumps `version` whenever a field in `VERSIONED_FIELDS`
@@ -85,17 +86,17 @@ only) → office landmark marker → operational markers.
 
 Navigation is not a feature of this product. There is no dynamic driver→
 passenger routing, no ETA calculation, and no rerouting — the fixed service
-route (`Service.route_geom`) is shown only as static visual map context. See
-`docs/DISPATCH.md` for the pickup-navigation subsystem that was removed.
+route (`Service.route_geom`) is shown only as static visual map context. An
+earlier pickup-navigation subsystem was fully removed (see
+`docs/CURRENT_STATE.md` "Major architectural change").
 
 ## Driver GPS override (dev-only — see `DEV_TESTING.md` for full detail)
 
 `frontend/lib/services/dev/dev_location_override.dart` — a compile-time,
 `kDebugMode`-gated `LocationService` replacement selected by
 `--dart-define=DEV_DRIVER_LAT/LNG`. It replaces the location source *before*
-the map marker, shift-start location, GPS watch, heartbeat/API write, and
-therefore before dispatch/OSRM ever see a coordinate — there is exactly one
-GPS source in the app (`locationServiceProvider`), and the override replaces
+the map marker, shift-start location, GPS watch, and heartbeat/API write —
+there is exactly one GPS source in the app (`locationServiceProvider`), and the override replaces
 that source rather than patching any downstream consumer. Never key this by
 authenticated account — a previous attempt at that depended on auth-state
 timing and provider rebuild order, which was fragile; the dart-define

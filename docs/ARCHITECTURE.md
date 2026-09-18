@@ -2,7 +2,8 @@
 
 High-level component map and the presence lifecycle. For subsystem detail see
 `MAPS_AND_GEO.md`, `REALTIME.md`. For setup/running see `backend/README.md`
-and the root `README.md`. For what was removed and why, see `DISPATCH.md`.
+and the root `README.md`. For what was removed and why, see `CURRENT_STATE.md`
+"Major architectural change".
 
 ## What this is
 
@@ -44,7 +45,6 @@ current tree.
 | `passengers` | `GuestPassenger`, `PassengerRequest` (presence: WAITING → CANCELLED/EXPIRED), retention |
 | `realtime` | WebSocket consumer, group naming, event publisher |
 | `common` | Shared exceptions/error envelope, geo helpers, OSRM client (operator route-building only), permissions |
-| `dispatch` | **Legacy, unused at runtime** — `DriverOffer` model retained for historical data only. See `DISPATCH.md`. |
 
 ## Presence lifecycle
 

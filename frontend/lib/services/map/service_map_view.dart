@@ -16,7 +16,6 @@ class ServiceMapView extends StatelessWidget {
     this.userLocation,
     this.onMarkerTap,
     this.onCreated,
-    this.lines = const [],
     this.onUserGesture,
   });
 
@@ -25,7 +24,6 @@ class ServiceMapView extends StatelessWidget {
   final MapLatLng? userLocation;
   final ValueChanged<MapMarkerData>? onMarkerTap;
   final ValueChanged<MapController>? onCreated;
-  final List<MapLine> lines;
   final VoidCallback? onUserGesture;
 
   @override
@@ -40,7 +38,6 @@ class ServiceMapView extends StatelessWidget {
             userLocation: userLocation,
             onMarkerTap: onMarkerTap,
             onCreated: onCreated,
-            lines: lines,
             onUserGesture: onUserGesture,
           ),
         ),

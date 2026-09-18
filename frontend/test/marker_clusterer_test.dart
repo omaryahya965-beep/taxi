@@ -97,7 +97,7 @@ void main() {
       expect(totalCount, equals(1000));
     });
 
-    test('User location and claimed-by-me markers are never merged into clusters', () {
+    test('The user location marker is never merged into a cluster', () {
       final markers = [
         ...generateSyntheticMarkers(20),
         const MapMarkerData(
@@ -106,25 +106,16 @@ void main() {
           title: 'My Position',
           kind: MapMarkerKind.user,
         ),
-        const MapMarkerData(
-          id: 'my_claimed_passenger',
-          position: MapLatLng(31.9039, 35.2035),
-          title: 'Claimed',
-          kind: MapMarkerKind.passengerAcknowledged,
-          acknowledgedByMe: true,
-        ),
       ];
 
       final clustered = MarkerClusterer.cluster(markers: markers, zoom: 14.0);
 
-      // Look for my_user_loc and my_claimed_passenger as SingleMarkerItems
       final singleIds = clustered
           .whereType<SingleMarkerItem>()
           .map((s) => s.marker.id)
           .toSet();
 
       expect(singleIds.contains('my_user_loc'), isTrue);
-      expect(singleIds.contains('my_claimed_passenger'), isTrue);
     });
   });
 }

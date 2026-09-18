@@ -38,7 +38,7 @@ class RouteBounds {
 
 /// Map configuration of one service, shared identically by the passenger and
 /// driver apps. Two independent input geometries feed it on the backend
-/// (never confused with each other, and never with the dynamic pickup route):
+/// (never confused with each other):
 ///
 /// * [polylinePoints]    PRIMARY route centerline (single driving line,
 ///                       `Service.route_geom`)

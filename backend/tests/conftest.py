@@ -27,11 +27,12 @@ def _clear_throttle_cache():
 def _osrm_offline_by_default():
     """No test may reach the public OSRM server.
 
-    Dispatch ranking therefore falls back to straight-line distance, which is
-    deterministic; tests that exercise road ETAs patch ``common.osrm.table``
-    themselves and so replace this stub for their duration.
+    ``common.osrm.route`` is only ever called by the operator route-building
+    tooling, never by ordinary passenger/driver operation; this stub proves
+    that stays true. Tests that specifically exercise route-building
+    themselves patch or mock it for their duration.
     """
-    with mock.patch("common.osrm.table", side_effect=osrm.OsrmError("osrm disabled in tests")):
+    with mock.patch("common.osrm.route", side_effect=osrm.OsrmError("osrm disabled in tests")):
         yield
 
 

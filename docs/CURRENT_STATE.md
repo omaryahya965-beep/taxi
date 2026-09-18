@@ -15,7 +15,7 @@ manually verified end-to-end)._
   Driver "ابدأ السيرفس" → visible to every guest/driver client watching the
   service's fleet; "إنهاء السيرفس" or going stale removes them. No driver
   assignment, offer, claim, or pickup navigation exists any more — see
-  `docs/DISPATCH.md`.
+  "Major architectural change" below.
 * Marker visibility is fully server-derived: every eligible in-area driver
   (same service, same direction, on shift) sees a WAITING passenger's exact
   marker; every eligible driver/passenger sees every active counterpart in
@@ -89,27 +89,49 @@ dev-only code path — the GPS override is entirely client-side and compile-time
 ## Major architectural change: dispatch/offer/pickup-navigation removed
 
 The product was simplified from an Uber-style nearest-driver dispatch system
-to a presence-only live map. See `docs/DISPATCH.md` for full detail on what
-was removed and why, `docs/ARCHITECTURE.md` for the current component map.
+to a presence-only live map, in three passes: (1) the runtime/UI removal
+(dispatch service, offer/pickup endpoints, Flutter offer/pickup-nav code),
+(2) a full-cleanup pass that also dropped the dead schema, (3) a migration
+portability fix so the schema drop reproduces on any environment, not just
+the machine it was first run on. This section (plus `docs/ARCHITECTURE.md`
+for the current component map) is the sole surviving record — the earlier
+retired-subsystem doc (`docs/DISPATCH.md`) has since been deleted because it
+described only removed functionality.
 
 Summary:
-* **Removed at runtime**: nearest-driver ranking (OSRM matrix), `DriverOffer`
-  creation/timeout/reconciliation, manual claim, accept/decline/pickup
-  endpoints and UI, dynamic pickup navigation (backend `navigation` app
-  deleted entirely), all associated realtime events.
-* **Retained as inert legacy** (not dropped, to avoid a destructive
-  migration): the `dispatch` Django app's `DriverOffer` model/table (kept
-  read-only in the admin), and `PassengerRequest.acknowledged_by` /
-  `acknowledged_at` / `picked_up_at` / `dispatch_started_at` plus
-  `Driver.last_assigned_at` columns (never written by current code).
-* **No new migrations were required** — `manage.py makemigrations --check`
-  reports no changes; the simplification was achieved entirely by removing
-  runtime code paths, not by altering the schema.
+* **Removed at runtime**: nearest-driver ranking (OSRM matrix/`common.osrm.
+  table`), `DriverOffer` creation/timeout/reconciliation, manual claim,
+  accept/decline/pickup endpoints and UI, dynamic pickup navigation (backend
+  `navigation` app deleted entirely), all associated realtime events.
+* **Removed from the schema, via new migrations** (not by editing applied
+  historical ones): the whole `dispatch` Django app and its
+  `dispatch_driveroffer` table; `PassengerRequest.acknowledged_by` /
+  `acknowledged_at` / `picked_up_at` / `dispatch_started_at`
+  (`passengers/0004_...`, with a data migration first moving any legacy
+  `ACKNOWLEDGED`/`PICKED_UP` rows to `EXPIRED`); `Driver.last_assigned_at`
+  (`drivers/0005_remove_driver_last_assigned_at`). `RequestStatus` is now
+  only `WAITING` / `CANCELLED` / `EXPIRED`. There is no retained-but-unused
+  dispatch schema left anywhere.
+* **Migration portability fix**: the table drop was first written as
+  `dispatch/0002_delete_driveroffer`, applied while the `dispatch` app was
+  still installed, and then the app was deleted outright. That is fine for a
+  database that already applied 0002 -- but a database upgrading straight
+  from an older checkout (one that never got the chance to run
+  dispatch/0002 before this repository state) would be left with an orphaned
+  `dispatch_driveroffer` table and no `dispatch` app left to carry a
+  migration for it, since Django only consults migrations for apps in
+  `INSTALLED_APPS`. `drivers/0006_drop_legacy_dispatch_driveroffer_table`
+  fixes this: a hand-written `RunSQL("DROP TABLE IF EXISTS
+  dispatch_driveroffer CASCADE")` in an app that is still installed, so the
+  table is dropped unconditionally regardless of that database's migration
+  history. Verified both ways: a fresh database (no such table ever existed)
+  migrates cleanly, and a database with the table manually recreated (
+  simulating a never-upgraded environment) has it dropped on `migrate`.
+* All new migrations have been applied and verified on the local dev
+  database; `manage.py makemigrations --check` reports no further changes.
 
 ## Uncommitted work
 
-As of this snapshot the dispatch/offer/pickup-navigation removal described
-above is uncommitted in the working tree. Run `git status` before assuming
-the working tree matches the last commit. Manual realtime E2E verification
-has now passed; per explicit instruction this change is still not to be
-committed or pushed until told to do so.
+As of this snapshot the full presence-only cleanup (schema drop + dead-code
+removal described above) is uncommitted in the working tree. Run
+`git status` before assuming the working tree matches the last commit.

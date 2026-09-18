@@ -62,8 +62,8 @@ class MarkerClusterer {
     final isolated = <ClusterableItem>[];
 
     for (final m in markers) {
-      // Keep user location and claimed-by-me markers standalone
-      if (m.kind == MapMarkerKind.user || m.acknowledgedByMe) {
+      // Keep the user's own location marker standalone.
+      if (m.kind == MapMarkerKind.user) {
         isolated.add(SingleMarkerItem(m));
         continue;
       }

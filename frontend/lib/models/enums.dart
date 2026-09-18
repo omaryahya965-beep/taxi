@@ -51,19 +51,17 @@ extension DriverStatusX on DriverStatus {
   }
 }
 
-enum RequestStatus { waiting, acknowledged, pickedUp, cancelled, expired }
+/// A passenger's live presence state. There is no ACKNOWLEDGED/PICKED_UP
+/// state any more -- presence only ever moves WAITING -> CANCELLED/EXPIRED.
+enum RequestStatus { waiting, cancelled, expired }
 
 extension RequestStatusX on RequestStatus {
   String get value {
     switch (this) {
       case RequestStatus.waiting:
         return 'waiting';
-      case RequestStatus.acknowledged:
-        return 'acknowledged';
       case RequestStatus.cancelled:
         return 'cancelled';
-      case RequestStatus.pickedUp:
-        return 'picked_up';
       case RequestStatus.expired:
         return 'expired';
     }
@@ -71,12 +69,8 @@ extension RequestStatusX on RequestStatus {
 
   static RequestStatus fromValue(String? raw) {
     switch (raw) {
-      case 'acknowledged':
-        return RequestStatus.acknowledged;
       case 'cancelled':
         return RequestStatus.cancelled;
-      case 'picked_up':
-        return RequestStatus.pickedUp;
       case 'expired':
         return RequestStatus.expired;
       default:
@@ -84,8 +78,7 @@ extension RequestStatusX on RequestStatus {
     }
   }
 
-  bool get isActive =>
-      this == RequestStatus.waiting || this == RequestStatus.acknowledged;
+  bool get isActive => this == RequestStatus.waiting;
 }
 
 enum Direction { aToB, bToA }

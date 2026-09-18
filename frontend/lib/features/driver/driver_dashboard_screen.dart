@@ -26,7 +26,7 @@ import '../../shared/empty_states/empty_view.dart';
 
 /// A presence-only live map: this driver sees every active passenger in
 /// their own partition. There is no assignment, offer, or pickup concept --
-/// see docs/DISPATCH.md for the retired subsystem.
+/// that was an earlier dispatch subsystem, since removed entirely.
 class DriverDashboardScreen extends ConsumerStatefulWidget {
   const DriverDashboardScreen({super.key});
 

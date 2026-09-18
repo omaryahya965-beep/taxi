@@ -54,21 +54,16 @@ def seed(rows: int):
               FROM passengers_guestpassenger p
             ), svc AS (SELECT array[{ids}] AS arr)
             INSERT INTO passengers_passengerrequest
-              (id, passenger_id, service_id, direction, location, status, expires_at, created_at, updated_at,
-               acknowledged_at, picked_up_at)
+              (id, passenger_id, service_id, direction, location, status, expires_at, created_at, updated_at)
             SELECT gen_random_uuid(), g.passenger_id, svc.arr[1 + (g.n % 20)],
                    CASE WHEN g.n % 2 = 0 THEN 'a_to_b' ELSE 'b_to_a' END,
                    ST_SetSRID(ST_MakePoint(35.15 + random() * 0.1, 31.85 + random() * 0.1), 4326),
                    CASE WHEN g.n % 20 = 0 THEN 'waiting'
-                        WHEN g.n % 20 = 1 THEN 'acknowledged'
                         WHEN g.n % 3 = 0 THEN 'cancelled'
-                        WHEN g.n % 3 = 1 THEN 'expired'
-                        ELSE 'picked_up' END,
+                        ELSE 'expired' END,
                    now() + ((g.n % 40) - 10) * interval '1 minute',
                    now() - (g.n % 4320) * interval '1 minute',
-                   now() - (g.n % 4320) * interval '1 minute',
-                   CASE WHEN g.n % 20 = 0 OR g.n % 3 IN (0, 1) AND g.n % 20 > 1 THEN NULL ELSE now() END,
-                   CASE WHEN g.n % 20 > 1 AND g.n % 3 = 2 THEN now() ELSE NULL END
+                   now() - (g.n % 4320) * interval '1 minute'
             FROM g, svc
             """
         )

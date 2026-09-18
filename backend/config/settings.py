@@ -47,7 +47,6 @@ INSTALLED_APPS = [
     "drivers",
     "passengers",
     "realtime",
-    "dispatch",
 ]
 
 MIDDLEWARE = [
@@ -207,7 +206,7 @@ TRANSPORT = {
 # Used only by the operator route-building tooling (services/routing.py,
 # manage.py build_route_osrm) to generate Service.route_geom -- never called
 # at runtime by passenger/driver operation. Dispatch/pickup-navigation OSRM
-# usage was removed with the dispatch subsystem (see docs/DISPATCH.md).
+# usage was removed with the dispatch subsystem.
 OSRM_BASE_URL = env("OSRM_BASE_URL", default="https://router.project-osrm.org")
 
 SCHEDULER_EXPIRE_INTERVAL_SECONDS = env.int("SCHEDULER_EXPIRE_INTERVAL_SECONDS", default=30)

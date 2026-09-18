@@ -4,10 +4,8 @@ import 'package:service_map/models/profile.dart';
 
 void main() {
   group('Enums and Extensions', () {
-    test('RequestStatus active logic covers waiting and acknowledged', () {
+    test('RequestStatus active logic: only waiting is active', () {
       expect(RequestStatus.waiting.isActive, isTrue);
-      expect(RequestStatus.acknowledged.isActive, isTrue);
-      expect(RequestStatus.pickedUp.isActive, isFalse);
       expect(RequestStatus.cancelled.isActive, isFalse);
       expect(RequestStatus.expired.isActive, isFalse);
     });

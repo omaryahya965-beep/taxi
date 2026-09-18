@@ -1,8 +1,8 @@
 import 'enums.dart';
 
 /// A passenger's live presence: created by "أنا هون", removed by cancel or
-/// expiry. There is no driver assignment, offer, or pickup concept -- see
-/// docs/DISPATCH.md for the retired subsystem.
+/// expiry. There is no driver assignment, offer, or pickup concept -- that
+/// was an earlier dispatch subsystem, since removed entirely.
 class PassengerRequest {
   const PassengerRequest({
     required this.id,

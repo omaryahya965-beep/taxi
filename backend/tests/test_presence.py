@@ -1,7 +1,6 @@
 """Presence-only product surface: no driver assignment, no offers, no OSRM
-routing in the normal live-map flow. See docs/DISPATCH.md for the retired
-dispatch subsystem this replaces, and docs/CURRENT_STATE.md for the current
-architecture summary.
+routing in the normal live-map flow. See docs/CURRENT_STATE.md "Major
+architectural change" for the retired dispatch subsystem this replaces.
 """
 
 from datetime import timedelta
@@ -61,23 +60,22 @@ def test_driver_leaving_the_area_is_removed_from_the_passenger_facing_fleet(area
 # --- no dispatch/OSRM behavior remains --------------------------------------
 
 
-def test_wait_here_never_creates_a_dispatch_offer(service, guest):
-    from dispatch.models import DriverOffer
-
-    owner, _ = guest
-    wait_here(owner, service)
-    assert DriverOffer.objects.count() == 0
+def test_dispatch_app_no_longer_exists():
+    """The dispatch subsystem (nearest-driver ranking, DriverOffer, manual
+    claim) was removed entirely, not merely disabled. There is no
+    ``dispatch`` app left to import.
+    """
+    with pytest.raises(ModuleNotFoundError):
+        import dispatch  # noqa: F401
 
 
 def test_normal_live_map_flow_never_calls_osrm(service, guest, driver_user):
-    """The autouse ``_osrm_offline_by_default`` fixture already makes
-    ``osrm.table`` raise; this additionally proves ``osrm.route`` (the other
-    OSRM call site, used only by operator route-building tooling) is never
-    invoked by ordinary passenger/driver operation either.
+    """``common.osrm.route`` -- the only remaining OSRM call site, used only
+    by operator route-building tooling -- must never be invoked by ordinary
+    passenger/driver operation.
     """
     owner, _ = guest
-    with mock.patch.object(osrm, "route", side_effect=AssertionError("OSRM route must not be called")), \
-         mock.patch.object(osrm, "table", side_effect=AssertionError("OSRM table must not be called")):
+    with mock.patch.object(osrm, "route", side_effect=AssertionError("OSRM route must not be called")):
         dclient = place(driver_user, service)
         request_id = wait_here(owner, service).json()["id"]
         assert request_id in snapshot_ids(dclient)

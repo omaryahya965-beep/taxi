@@ -17,7 +17,8 @@ import 'service_provider.dart';
 
 /// Driver session state: presence-only live map. The driver sees every
 /// active passenger in their own partition; there is no assignment, offer,
-/// or pickup concept -- see docs/DISPATCH.md for the retired subsystem.
+/// or pickup concept -- that was an earlier dispatch subsystem, since
+/// removed entirely.
 class DriverSession {
   const DriverSession({
     this.driver,

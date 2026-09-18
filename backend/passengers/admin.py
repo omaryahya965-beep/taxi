@@ -6,16 +6,13 @@ from .models import GuestPassenger, PassengerRequest
 
 @admin.register(PassengerRequest)
 class PassengerRequestAdmin(GISModelAdmin):
-    list_display = ("short_id", "service", "direction", "status", "acknowledged_by", "expires_at", "created_at")
+    list_display = ("short_id", "service", "direction", "status", "expires_at", "created_at")
     list_filter = ("status", "service", "direction")
     search_fields = ("id",)
     date_hierarchy = "created_at"
     readonly_fields = (
         "id",
         "passenger",
-        "acknowledged_by",
-        "acknowledged_at",
-        "picked_up_at",
         "cancelled_at",
         "expired_at",
         "created_at",
