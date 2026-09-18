@@ -15,7 +15,7 @@ Portable, not system-installed: PostgreSQL/PostGIS and Redis live under
 | PostgreSQL (PostGIS) | **5433** (not 5432 — a different, unrelated Postgres may already be listening on 5432; check with `netstat -an \| grep 543`) | `.devstack/pgsql/bin/postgres.exe -D .devstack/data` |
 | Redis | 6379 | `.devstack/redis/redis-server.exe --port 6379` |
 | Django (ASGI/daphne) | 8000 | `manage.py runserver 0.0.0.0:8000 --noreload` |
-| Scheduler | — | `manage.py run_scheduler --interval 5` (5s, not the 30s default — offer timeouts are measured in seconds; see `DISPATCH.md`) |
+| Scheduler | — | `manage.py run_scheduler` (default 30s interval; expires stale presence, sweeps stale drivers, hourly retention) |
 
 `backend/.env` (not committed) points `DATABASE_URL`/`REDIS_URL` at these
 ports; `.env.example` shows the shape but a different default port — don't
@@ -41,29 +41,16 @@ version key.
 
 ## Test suites
 
-Run from `backend/`: `manage.py test` (pytest under the hood, settings
-`config.settings_test`, in-memory channel layer + cache — Redis is **not**
-required for the test suite even though it is for `runserver`).
+Run from `backend/`: `pytest` (settings `config.settings_test`, in-memory
+channel layer + cache — Redis is **not** required for the test suite even
+though it is for `runserver`).
 
 Run from `frontend/`: `flutter analyze` then `flutter test`.
 
 See `CURRENT_STATE.md` for current pass counts — update it whenever a test
 file is added or removed, don't let it go stale.
 
-## Live smoke scripts (not part of `manage.py test`)
-
-Require a running server (+ real test driver accounts, not committed to the
-repo — see "Test credentials" below):
-
-* `backend/scripts/smoke_live_flow.py` — full realtime lifecycle: wait-here,
-  offer, acknowledge, pickup nav, cancel, reconnect/resync, revoke.
-* `backend/scripts/smoke_dispatch.py` — dispatch-specific: exclusivity,
-  decline hand-off, cancel-withdraws-offer.
-
-Both take `--driver <email> --driver2 <email> --password <password>` and hit
-`http://127.0.0.1:8000`.
-
-## Manual 3-client dispatch testing (Chrome + Edge + Android phone)
+## Manual 3-client presence testing (Chrome + Edge + Android phone)
 
 Two browser sessions on the same machine share one real GPS source, so they
 can never be told apart as separate road positions through real geolocation.
@@ -85,10 +72,9 @@ flutter run -d edge --dart-define=API_BASE_URL=http://localhost:8000 \
 
 Log in with two *different* driver accounts (the override follows the
 window/build, not the account). Diagnostics print to the browser console
-prefixed `[DEV-GPS]` (source class, override status) and `[DEV-OFFER]`
-(offer stream: WS event received, parsed, published, `hasLiveOffer` gate) —
-these are the fastest way to find which stage a "the card isn't showing"
-report actually stops at, rather than guessing.
+prefixed `[DEV-GPS]` (source class, override status) — the fastest way to
+find which stage a "the marker isn't showing" report actually stops at,
+rather than guessing.
 
 **To remove after a manual test session:** delete
 `frontend/lib/services/dev/dev_location_override.dart` and revert the
@@ -112,7 +98,7 @@ own password manager / scratch notes outside version control.
   `Expanded`) can silently kill an entire card's render tree. Reproduce with
   a widget test using the **real app theme**, not the `MaterialApp` default
   — a bare default theme will not exercise a theme-level bug at all.
-* Debugging a "the feature isn't working" report by re-reading dispatch/
-  ranking logic again when the evidence (server logs, DB state) already
-  points elsewhere (e.g. the offer was created and re-offered correctly 8
-  times — the bug was purely client-side rendering).
+* Debugging a "the feature isn't working" report by re-reading domain logic
+  again when the evidence (server logs, DB state) already points elsewhere
+  (e.g. the presence row was created and broadcast correctly — the bug was
+  purely client-side rendering).

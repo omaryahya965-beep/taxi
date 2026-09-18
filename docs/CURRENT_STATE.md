@@ -4,51 +4,41 @@ Snapshot, not history. Update this file after any substantial change instead
 of appending to it forever — if a section grows stale, rewrite it, don't
 accrete.
 
-_Last updated: 2026-09-18._
+_Last updated: 2026-09-18 (major product simplification: dispatch/offer/
+pickup-navigation removed; presence-only live map; realtime latency
+manually verified end-to-end)._
 
 ## What currently works (verified, not just implemented)
 
-* Full passenger lifecycle: guest session → "أنا هون" → nearest-driver offer
-  → accept/decline/timeout hand-off → pickup navigation → "تم الالتقاط" /
-  cancel / expiry, all realtime-synced, all covered by
-  `backend/scripts/smoke_live_flow.py` and `smoke_dispatch.py` passing
-  against a live server.
-- Nearest-driver dispatch with real OSRM-table ranking, fairness
-  tie-breaking, and database-enforced exclusivity (`DISPATCH.md`).
-* Marker-visibility-vs-exclusivity split: every eligible in-area driver sees
-  a waiting passenger's marker; only the offer holder can act on it
-  (`DISPATCH.md`, `REALTIME.md`) — manually verified in a live 3-client
-  session (Chrome driver A, Edge driver B, Android passenger).
-* Manual claim: a driver who previously held (and lost, via timeout or
-  decline) an offer for a still-waiting request can reclaim it later via the
-  same "أنا جاي" action, bypassing whoever currently holds the automatic
-  offer — atomically revoking that driver's offer in the process
-  (`DISPATCH.md` "Manual claim"). Covered by
-  `backend/tests/test_manual_claim.py` and the `resolvePassengerOfferBanner`/
-  `previouslyOfferedToMe` tests in `frontend/test/dispatch/dispatch_test.dart`.
+* Presence-only live map: passenger "أنا هون" → visible to every eligible
+  driver in the partition; "إلغاء" or expiry removes them immediately.
+  Driver "ابدأ السيرفس" → visible to every guest/driver client watching the
+  service's fleet; "إنهاء السيرفس" or going stale removes them. No driver
+  assignment, offer, claim, or pickup navigation exists any more — see
+  `docs/DISPATCH.md`.
+* Marker visibility is fully server-derived: every eligible in-area driver
+  (same service, same direction, on shift) sees a WAITING passenger's exact
+  marker; every eligible driver/passenger sees every active counterpart in
+  their partition, with no "assigned to me" distinction (`REALTIME.md`).
 * Service-area polygon: blue bubble rendering, outside-area visual mask,
   camera framing + soft pan constraint, PostGIS eligibility filtering, and
   `outside_service_area` request validation all derived from one polygon
-  (`MAPS_AND_GEO.md`) — visually confirmed by the operator.
+  (`MAPS_AND_GEO.md`).
 * Real route geometry for the Ramallah ↔ Khirbat al-Tira service, built from
-  77 verified waypoints via OSRM (334-point `route_geom`), plus a 34-street
-  traced service-area network.
-
-## Current manual-testing state
-
-Last manual pass: 3-client scenario (2 browser drivers with the dev GPS
-override at two distinct real route points, 1 Android passenger) completed
-successfully after fixing two real bugs found during that session:
-1. A themed `OutlinedButton` layout crash (`Size(double.infinity, ...)`
-   reaching a bare `Row` child) was silently killing the entire offer-card
-   render tree — see `DEV_TESTING.md`.
-2. The driver offer stream only fetched `GET /driver/offer/` once at
-   startup instead of on every WebSocket resubscribe, so an offer created
-   while a socket was briefly down was lost until timeout — fixed in
-   `frontend/lib/repositories/django/django_driver_repository.dart::watchOffer`.
-
-Both are fixed and covered by tests (`offer_card_layout_test.dart`,
-`offer_resync_test.dart`).
+  77 verified waypoints via OSRM (334-point `route_geom`, shown as static
+  visual context only), plus a 34-street traced service-area network.
+* Realtime latency: explicit actions ("أنا هون", "إلغاء", "ابدأ السيرفس",
+  "إنهاء السيرفس", location updates) publish their WebSocket event
+  synchronously on DB commit (`transaction.on_commit`), never waiting on the
+  scheduler or a GPS heartbeat; Flutter applies every delta directly to
+  keyed state with no full snapshot reload per event (`docs/REALTIME.md`
+  "Latency"). Covered by `backend/tests/test_realtime_latency.py` and
+  `frontend/test/realtime_latency_test.dart`. **Manually verified** in a
+  live multi-client E2E session: "ابدأ السيرفس" made the driver appear on
+  passenger maps nearly immediately, "إنهاء السيرفس" removed it nearly
+  immediately, "أنا هون" made the passenger appear on matching driver maps
+  nearly immediately, and "إلغاء" removed it nearly immediately — all
+  without a manual refresh, scheduler wait, or heartbeat delay.
 
 ## Feature flags (live service: `ramallah-khirbat-al-tira`)
 
@@ -67,8 +57,8 @@ before relying on them for a decision.
 
 | Suite | Count | Command |
 |---|---|---|
-| Backend (`pytest`) | **202 passed** | includes `test_dispatch.py`, `test_passenger_visibility.py`, `test_manual_claim.py`, `test_location_privacy.py`, `test_websocket.py`, `test_service_area.py`, etc. |
-| Flutter (`flutter test`) | **157 passed, 1 skipped** | skip is the opt-in live-backend flow test; `flutter analyze`: 0 issues |
+| Backend (`pytest`) | **110 passed** | includes `test_presence.py`, `test_realtime_latency.py`, `test_location_privacy.py`, `test_websocket.py`, `test_service_area.py`, `test_driver_flow.py`, etc. |
+| Flutter (`flutter test`) | **95 passed** | `flutter analyze`: 0 issues; includes `realtime_latency_test.dart` (keyed-store immediacy) |
 
 Re-run both after any backend or Flutter change — do not assume these
 numbers still hold once code has moved.
@@ -77,7 +67,7 @@ numbers still hold once code has moved.
 
 | Override | File | Gate | Purpose |
 |---|---|---|---|
-| Fixed driver GPS | `frontend/lib/services/dev/dev_location_override.dart` | `kDebugMode` + `--dart-define=DEV_DRIVER_LAT/LNG` (opt-in per `flutter run`) | Let two browser sessions on one machine act as two distinct road positions for manual dispatch testing |
+| Fixed driver GPS | `frontend/lib/services/dev/dev_location_override.dart` | `kDebugMode` + `--dart-define=DEV_DRIVER_LAT/LNG` (opt-in per `flutter run`) | Let two browser sessions on one machine act as two distinct road positions for manual multi-driver testing |
 
 No other dev-only overrides currently exist. There is **no** server-side
 dev-only code path — the GPS override is entirely client-side and compile-time.
@@ -90,14 +80,36 @@ dev-only code path — the GPS override is entirely client-side and compile-time
 * Postgres/Redis for the portable devstack must be started manually every
   session; nothing auto-starts them, and a `runserver` process will hang
   (not error) if the DB port isn't actually listening.
-* No outstanding known functional bugs at time of writing. If you find one,
-  add it here with enough detail for the next agent to reproduce it, and
-  remove the entry once fixed (don't leave stale "known issues").
+* No outstanding known functional bugs at time of writing. Live manual
+  multi-client realtime E2E (driver presence start/end, passenger presence
+  "أنا هون"/"إلغاء") has been verified — see "What currently works" above.
+  If you find a new issue, add it here with enough detail for the next agent
+  to reproduce it, and remove the entry once fixed.
+
+## Major architectural change: dispatch/offer/pickup-navigation removed
+
+The product was simplified from an Uber-style nearest-driver dispatch system
+to a presence-only live map. See `docs/DISPATCH.md` for full detail on what
+was removed and why, `docs/ARCHITECTURE.md` for the current component map.
+
+Summary:
+* **Removed at runtime**: nearest-driver ranking (OSRM matrix), `DriverOffer`
+  creation/timeout/reconciliation, manual claim, accept/decline/pickup
+  endpoints and UI, dynamic pickup navigation (backend `navigation` app
+  deleted entirely), all associated realtime events.
+* **Retained as inert legacy** (not dropped, to avoid a destructive
+  migration): the `dispatch` Django app's `DriverOffer` model/table (kept
+  read-only in the admin), and `PassengerRequest.acknowledged_by` /
+  `acknowledged_at` / `picked_up_at` / `dispatch_started_at` plus
+  `Driver.last_assigned_at` columns (never written by current code).
+* **No new migrations were required** — `manage.py makemigrations --check`
+  reports no changes; the simplification was achieved entirely by removing
+  runtime code paths, not by altering the schema.
 
 ## Uncommitted work
 
-As of this snapshot there is uncommitted work in the tree beyond the last
-commit (`d6c7cb3`) — the passenger-visibility change (`DISPATCH.md` /
-`REALTIME.md` "visibility vs. exclusivity" split), the manual-claim feature
-(`DISPATCH.md` "Manual claim"), and their tests. Run `git status` before
-assuming the working tree matches the last commit.
+As of this snapshot the dispatch/offer/pickup-navigation removal described
+above is uncommitted in the working tree. Run `git status` before assuming
+the working tree matches the last commit. Manual realtime E2E verification
+has now passed; per explicit instruction this change is still not to be
+committed or pushed until told to do so.

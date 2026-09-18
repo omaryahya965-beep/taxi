@@ -7,7 +7,7 @@ from django.utils import timezone
 
 from passengers.models import GuestPassenger, PassengerRequest, RequestStatus
 
-from .conftest import driver_client, new_guest_client, start_shift, wait_here
+from .conftest import new_guest_client, wait_here
 
 pytestmark = pytest.mark.django_db
 
@@ -80,20 +80,6 @@ def test_inactive_service_rejected(service, guest):
     response = wait_here(client, service)
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "service_not_found"
-
-
-def test_acknowledged_request_is_never_reset_to_waiting(service, guest, driver_user):
-    client, _ = guest
-    request_id = wait_here(client, service).json()["id"]
-    dclient = driver_client(driver_user)
-    start_shift(dclient, service)
-    assert dclient.post(f"/api/v1/driver/passengers/{request_id}/acknowledge/").status_code == 200
-
-    again = wait_here(client, service, lat=31.91, lng=35.21)
-    assert again.status_code == 200
-    body = again.json()
-    assert body["status"] == "acknowledged"
-    assert body["latitude"] != pytest.approx(31.91)  # location untouched as well
 
 
 def test_other_direction_is_a_separate_request(service, guest):

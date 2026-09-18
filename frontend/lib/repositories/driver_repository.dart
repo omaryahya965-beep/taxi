@@ -1,4 +1,3 @@
-import '../models/driver_offer.dart';
 import '../models/enums.dart';
 import '../models/profile.dart';
 
@@ -46,20 +45,6 @@ abstract class DriverRepository {
   });
 
   Future<Driver> endService(String driverId);
-
-  /// The dispatch offer currently held by this driver, or null.
-  ///
-  /// Emits on every offer, expiry and withdrawal. Only the holder of a live
-  /// offer may acknowledge the passenger in it; the server enforces that, so
-  /// this stream drives what is shown, never what is permitted.
-  Stream<DriverOffer?> watchOffer();
-
-  /// "تخطي": release the current offer so dispatch tries the next driver.
-  Future<void> declineOffer(String requestId);
-
-  Future<PassengerRequest> acknowledgePassenger(String requestId);
-
-  Future<PassengerRequest> pickupPassenger(String requestId);
 
   Future<void> disposeWatch();
 }

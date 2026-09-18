@@ -47,7 +47,6 @@ INSTALLED_APPS = [
     "drivers",
     "passengers",
     "realtime",
-    "navigation",
     "dispatch",
 ]
 
@@ -160,9 +159,6 @@ REST_FRAMEWORK = {
         "wait_here": env("THROTTLE_WAIT_HERE", default="12/min"),
         "passenger_cancel": env("THROTTLE_PASSENGER_CANCEL", default="20/min"),
         "driver_location": env("THROTTLE_DRIVER_LOCATION", default="40/min"),
-        "acknowledge": env("THROTTLE_ACKNOWLEDGE", default="30/min"),
-        "pickup": env("THROTTLE_PICKUP", default="30/min"),
-        "pickup_route": env("THROTTLE_PICKUP_ROUTE", default="20/min"),
     },
     "UNAUTHENTICATED_USER": "django.contrib.auth.models.AnonymousUser",
 }
@@ -208,29 +204,12 @@ TRANSPORT = {
     "WS_AUTH_TIMEOUT_SECONDS": env.int("WS_AUTH_TIMEOUT_SECONDS", default=10),
 }
 
+# Used only by the operator route-building tooling (services/routing.py,
+# manage.py build_route_osrm) to generate Service.route_geom -- never called
+# at runtime by passenger/driver operation. Dispatch/pickup-navigation OSRM
+# usage was removed with the dispatch subsystem (see docs/DISPATCH.md).
 OSRM_BASE_URL = env("OSRM_BASE_URL", default="https://router.project-osrm.org")
 
-# Dynamic pickup routes (driver → passenger). Separate from the fixed service route.
-NAVIGATION = {
-    "OSRM_BASE_URL": env("NAVIGATION_OSRM_BASE_URL", default=OSRM_BASE_URL),
-    "OSRM_TIMEOUT_SECONDS": env.float("NAVIGATION_OSRM_TIMEOUT_SECONDS", default=6.0),
-    # Identical requests from the same ~15 m origin reuse one OSRM result.
-    "PICKUP_ROUTE_CACHE_SECONDS": env.int("PICKUP_ROUTE_CACHE_SECONDS", default=20),
-    # A driver position older than this cannot be used as a route origin.
-    "DRIVER_LOCATION_MAX_AGE_SECONDS": env.int("DRIVER_LOCATION_MAX_AGE_SECONDS", default=120),
-}
-DISPATCH = {
-    # How long one driver holds an exclusive offer before it passes on.
-    "OFFER_TIMEOUT_SECONDS": env.int("DISPATCH_OFFER_TIMEOUT_SECONDS", default=15),
-    # Drivers shortlisted in PostGIS before the OSRM matrix call.
-    "CANDIDATE_POOL_SIZE": env.int("DISPATCH_CANDIDATE_POOL_SIZE", default=5),
-    # ETAs within this many seconds count as equally good, and only then does
-    # the fairness tie-breaker (longest-idle driver first) apply.
-    "FAIRNESS_TIE_SECONDS": env.int("DISPATCH_FAIRNESS_TIE_SECONDS", default=45),
-    # A request left waiting with no live offer is put through a fresh round
-    # after this long, so drivers who came online later still get a chance.
-    "REDISPATCH_INTERVAL_SECONDS": env.int("DISPATCH_REDISPATCH_INTERVAL_SECONDS", default=30),
-}
 SCHEDULER_EXPIRE_INTERVAL_SECONDS = env.int("SCHEDULER_EXPIRE_INTERVAL_SECONDS", default=30)
 
 LOGGING = {

@@ -4,7 +4,6 @@ export 'app_user.dart';
 export 'driver.dart';
 export 'lat_lng_point.dart';
 export 'passenger_request.dart';
-export 'pickup_route.dart';
 export 'route_config.dart';
 export 'service_route.dart';
 

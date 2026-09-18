@@ -15,24 +15,21 @@ void main() {
 
   setUp(() => store = PassengerRequestStore(fromJson: DjangoMappers.passengerRequest));
 
-  test('added → updated → acknowledged keeps one keyed entry', () {
+  test('added → updated keeps one keyed entry', () {
     expect(store.apply(event('passenger_added', requestJson(id: 'a', updatedAt: t0))), isTrue);
     expect(store.apply(event('passenger_updated', requestJson(id: 'a', latitude: 31.91, updatedAt: t0.add(const Duration(seconds: 1))))), isTrue);
-    expect(store.apply(event('passenger_acknowledged', requestJson(id: 'a', status: 'acknowledged', acknowledgedBy: 'd1', latitude: 31.91, updatedAt: t0.add(const Duration(seconds: 2))))), isTrue);
     expect(store.values, hasLength(1));
-    expect(store.items['a']!.status, RequestStatus.acknowledged);
+    expect(store.items['a']!.status, RequestStatus.waiting);
     expect(store.items['a']!.latitude, 31.91);
-    expect(store.waiting, isEmpty);
-    expect(store.acknowledged, hasLength(1));
+    expect(store.waiting, hasLength(1));
   });
 
-  test('cancel / pickup / expiry events remove the marker', () {
+  test('cancel / expiry events remove the marker', () {
     store.replaceAll([
-      for (final id in ['c', 'p', 'e']) DjangoMappers.passengerRequest(requestJson(id: id, updatedAt: t0)),
+      for (final id in ['c', 'e']) DjangoMappers.passengerRequest(requestJson(id: id, updatedAt: t0)),
     ]);
-    expect(store.waiting, hasLength(3));
+    expect(store.waiting, hasLength(2));
     store.apply(event('passenger_removed', requestJson(id: 'c', status: 'cancelled', updatedAt: t0.add(const Duration(seconds: 1)))));
-    store.apply(event('passenger_picked_up', requestJson(id: 'p', status: 'picked_up', updatedAt: t0.add(const Duration(seconds: 1)))));
     store.apply(event('passenger_removed', requestJson(id: 'e', status: 'expired', updatedAt: t0.add(const Duration(seconds: 1)))));
     expect(store.values, isEmpty);
   });
@@ -73,7 +70,6 @@ void main() {
     store.replaceAll([
       DjangoMappers.passengerRequest(requestJson(id: 'w1')),
       DjangoMappers.passengerRequest(requestJson(id: 'w2')),
-      DjangoMappers.passengerRequest(requestJson(id: 'k1', status: 'acknowledged', acknowledgedBy: 'd1')),
     ]);
     expect(store.waiting.map((r) => r.id), ['w1', 'w2']);
     store.apply(event('passenger_removed', requestJson(id: 'w1', status: 'cancelled', updatedAt: DateTime.now().toUtc().add(const Duration(seconds: 1)))));

@@ -6,6 +6,9 @@ not others. Read this before touching `backend/realtime/`,
 `backend/passengers/lifecycle.py`'s `_publish`/`_broadcast_waiting_location`,
 or `frontend/lib/services/realtime/`.
 
+This is a presence-only protocol: there is no offer/acknowledge/pickup event
+anymore — see `docs/DISPATCH.md` for what was removed.
+
 ## Protocol: `ws://<host>/ws/v1/realtime/`
 
 ```jsonc
@@ -32,8 +35,7 @@ independent of topic subscriptions).
 
 Close codes: 4400 protocol error, 4401 auth failed/expired, 4408 auth
 timeout. `RealtimeConsumer.send_json` (backend) swallows `Disconnected` from
-a send racing a closing socket — this used to surface as an unhandled
-exception and tear the consumer down; see `CURRENT_STATE.md` history.
+a send racing a closing socket.
 
 ## The one rule that shapes this whole subsystem
 
@@ -45,14 +47,13 @@ cannot vary content per recipient within one group broadcast. This is why:
   `DriverViewRequestSerializer` is built with no `viewer_*` context for that
   call, which fails closed by design
   (`_location_visible` returns `False` when `viewer_driver_id` is absent).
-* Anyone who *should* see the real point gets it via an **individual
-  targeted event** to their own `user_<id>` group instead:
-  - the offer holder, via `dispatch/service.py::_notify_driver` (event
-    `passenger_offer`/`passenger_offer_expired`/`passenger_offer_revoked`)
-  - every eligible in-area driver (holder or not), via
-    `passengers/lifecycle.py::_broadcast_waiting_location` — one
-    `publish_event` call per driver returned by `_eligible_viewer_drivers`,
-    each with its own `context={"viewer_driver_id": ..., "viewer_in_area": True}`
+* Every eligible in-area driver gets the real point via an **individual
+  targeted event** to their own `user_<id>` group instead, via
+  `passengers/lifecycle.py::_broadcast_waiting_location` — one
+  `publish_event` call per driver returned by `_eligible_viewer_drivers`,
+  each with its own `context={"viewer_driver_id": ..., "viewer_in_area": True}`.
+  There is no further "assigned"/"holder" distinction: every eligible driver
+  is treated identically.
 
 Consequence: a single "أنا هون" or location refresh produces **two**
 `passenger_added`/`passenger_updated` events on an eligible driver's socket —
@@ -68,11 +69,7 @@ already has.
 | Event | Recipient(s) | Payload |
 |---|---|---|
 | `passenger_added` / `passenger_updated` | partition (no location) **and** each eligible driver individually (with location) | full `DriverViewRequestSerializer` |
-| `passenger_acknowledged` | partition (no location — the holder already has it) | full serializer |
-| `passenger_removed` / `passenger_picked_up` | partition | minimal: `{id, status, updated_at}` only |
-| `passenger_offer` | offer holder only (`user_<id>`) | offer fields + full request incl. location |
-| `passenger_offer_expired` / `passenger_offer_revoked` | previous holder only | offer fields, no request |
-| `searching_driver` | the waiting passenger (`guest_<id>`) | `{id, status, attempt|no_candidates}` |
+| `passenger_removed` | partition | minimal: `{id, status, updated_at}` only |
 | `driver_updated` | fleet group, **only while the driver is inside the service area** | `DriverPublicSerializer` |
 | `driver_removed` | fleet group (also fired instead of `driver_updated` when a driver leaves the area, reason `outside_area`) | `{id}` |
 
@@ -82,21 +79,39 @@ After every `subscribed` frame (first connect, reconnect, re-subscribe after
 a revoke) fetch the authoritative REST snapshot, buffer events that arrive
 mid-fetch, then apply deltas keyed by id
 (`frontend/lib/services/realtime/snapshot_delta_sync.dart`). Events missed
-while disconnected are **not** replayed — this is why the driver-offer
-stream (`django_driver_repository.dart::watchOffer`) re-reads
-`GET /api/v1/driver/offer/` on every `subscribed` frame, not just once at
-startup; without that, an offer created while a socket was briefly down was
-silently lost until it timed out (see `CURRENT_STATE.md`).
+while disconnected are **not** replayed.
 
 Reconnect: exponential backoff with jitter (1 s → 30 s cap). One socket per
 signed-in role; it closes 20 s after its last subscription is removed. No
 polling anywhere — the only timers are local (expiry pruning, driver
 staleness pruning, WS ping every 25 s, GPS heartbeat check every 15 s).
 
+## Latency: explicit actions publish immediately, never on a timer
+
+"أنا هون" / "إلغاء" / "ابدأ السيرفس" / "إنهاء السيرفس" and location updates
+call `publish_event` (or `publish_revoke`) synchronously inside the same
+domain-service transaction that writes the state change; `transaction.
+on_commit` fires the actual `group_send` the instant that transaction
+commits — never batched, delayed, or deferred to the scheduler or a GPS
+heartbeat. The scheduler (`expire_due_requests`, `mark_stale_drivers_offline`)
+exists only as a fallback for cases with no explicit action (app killed,
+network lost) — normal cancel/end-service is never expected to rely on it.
+Target: well under 1 s from a successful API response to a connected
+client's marker updating in local development.
+
+On the Flutter side, `SnapshotDeltaSync` applies every delta directly to the
+keyed store (`PassengerRequestStore` / `DriverFleetStore`) — a REST snapshot
+is fetched only on the `subscribed` frame (initial connect / reconnect /
+re-subscribe after revoke), never per event. Markers update or disappear
+key-by-key; there is no full-list rebuild for one change.
+
 ## Tests
 
 `backend/tests/test_websocket.py` (protocol, partitioning, targeted
-delivery), `backend/tests/test_location_privacy.py` and
-`test_passenger_visibility.py` (who receives a location and when),
-`frontend/test/dispatch/offer_resync_test.dart` (offer snapshot re-sync on
-reconnect).
+delivery), `backend/tests/test_location_privacy.py` and `test_presence.py`
+(who receives a location and when, out-of-area/out-of-partition behavior),
+`backend/tests/test_realtime_latency.py` (explicit actions publish
+immediately after commit, independent of the scheduler/heartbeat, scoped to
+the correct group only). Frontend:
+`frontend/test/realtime_latency_test.dart` (keyed store updates are applied
+directly per delta; a single delta never triggers a snapshot reload).

@@ -61,22 +61,6 @@ class Errors:
         )
 
     @staticmethod
-    def not_offered():
-        return ApiError(
-            "not_offered",
-            "هذا الراكب معروض على سائق آخر حالياً",
-            status.HTTP_409_CONFLICT,
-        )
-
-    @staticmethod
-    def not_eligible_to_claim():
-        return ApiError(
-            "not_eligible_to_claim",
-            "لم تعد مؤهلاً لاستلام هذا الراكب الآن",
-            status.HTTP_409_CONFLICT,
-        )
-
-    @staticmethod
     def request_not_found():
         return ApiError("request_not_found", "الطلب غير موجود أو انتهى", status.HTTP_404_NOT_FOUND)
 
@@ -92,18 +76,6 @@ class Errors:
             status.HTTP_409_CONFLICT,
             {"status": current_status},
         )
-
-    @staticmethod
-    def already_acknowledged():
-        return ApiError(
-            "already_acknowledged",
-            "تم قبول هذا الطلب من سائق آخر",
-            status.HTTP_409_CONFLICT,
-        )
-
-    @staticmethod
-    def not_request_driver():
-        return ApiError("not_request_driver", "هذا الطلب مقبول من سائق آخر", status.HTTP_403_FORBIDDEN)
 
     @staticmethod
     def driver_not_active():

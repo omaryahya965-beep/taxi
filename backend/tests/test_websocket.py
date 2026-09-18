@@ -35,23 +35,8 @@ async def subscribe(comm, **payload):
     return await comm.receive_json_from(timeout=3)
 
 
-# Dispatch emits its own targeted events (offers, "searching for a driver")
-# interleaved with the lifecycle events these tests assert on. They have their
-# own coverage in test_dispatch.py, so they are skipped here by default.
-DISPATCH_EVENTS = {
-    "searching_driver",
-    "passenger_offer",
-    "passenger_offer_expired",
-    "passenger_offer_revoked",
-    "passenger_offer_status",
-}
-
-
-async def next_event(comm, timeout=3, *, include_dispatch=False):
-    while True:
-        message = await comm.receive_json_from(timeout=timeout)
-        if include_dispatch or message.get("type") not in DISPATCH_EVENTS:
-            return message
+async def next_event(comm, timeout=3):
+    return await comm.receive_json_from(timeout=timeout)
 
 
 @database_sync_to_async
@@ -111,18 +96,9 @@ async def test_passenger_event_lifecycle_reaches_driver_in_partition():
     assert enriched["data"]["id"] == str(req.id)
     assert enriched["data"]["latitude"] == pytest.approx(TIRA[0])
 
-    offered = await next_event(comm, include_dispatch=True)
-    assert offered["type"] == "passenger_offer"
-    assert offered["data"]["request"]["id"] == str(req.id)
-    assert offered["data"]["request"]["latitude"] == pytest.approx(TIRA[0])
-
-    await db(lifecycle.acknowledge_request, driver, req.id)
-    acked = await next_event(comm)
-    assert acked["type"] == "passenger_acknowledged"
-
-    await db(lifecycle.pickup_request, driver, req.id)
-    picked = await next_event(comm)
-    assert picked["type"] == "passenger_picked_up"
+    await db(lifecycle.cancel_request, guest, req.id)
+    removed = await next_event(comm)
+    assert removed["type"] == "passenger_removed"
     await comm.disconnect()
 
 
@@ -223,10 +199,9 @@ async def test_guest_receives_own_request_updates_and_fleet():
     fleet = await next_event(comm)
     assert (fleet["type"], fleet["topic"]) == ("driver_updated", "fleet")
 
-    await db(lifecycle.acknowledge_request, driver, req.id)
-    ack = await next_event(comm)
-    assert ack["type"] == "passenger_acknowledged"
-    assert ack["data"]["acknowledged_driver"]["vehicle_number"] == "12-345"
+    await db(lifecycle.cancel_request, guest, req.id)
+    removed = await next_event(comm)
+    assert removed["type"] == "passenger_removed"
 
     assert await stranger_comm.receive_nothing(timeout=0.5)
     await comm.disconnect()

@@ -52,7 +52,6 @@ final passengerMarkersProvider = Provider<MarkerList>((ref) {
   } else if (userMarker != null) {
     markers.add(userMarker);
   }
-  final comingDriver = session.isAcknowledged ? req!.acknowledgedBy : null;
   for (final d in session.nearbyDrivers) {
     if (d.latitude == null || d.longitude == null) continue;
     markers.add(
@@ -64,7 +63,6 @@ final passengerMarkersProvider = Provider<MarkerList>((ref) {
         status: d.status.value,
         subtitle: '${d.availableSeats}',
         heading: d.heading,
-        highlighted: d.id == comingDriver,
       ),
     );
   }
@@ -90,11 +88,8 @@ final driverMarkersProvider = Provider<MarkerList>((ref) {
       ),
     );
   }
-  // Same collection that drives the waiting count. Only a request this
-  // driver holds the active offer for ever has a location to show -- every
-  // other waiting passenger has none (has_pending_offer still says whether
-  // *someone* is on it, for the sheet's own wording), so there is nothing to
-  // put a marker at and no marker is drawn for them.
+  // Every active passenger in this driver's partition shows a marker; there
+  // is no assignment/ownership concept in the presence-only product.
   for (final r in session.waiting) {
     if (!r.hasLocation) continue;
     final dirText = r.direction == Direction.aToB
@@ -107,22 +102,6 @@ final driverMarkersProvider = Provider<MarkerList>((ref) {
         kind: MapMarkerKind.passengerWaiting,
         title: AppStringsLocal.waitingPassenger,
         subtitle: dirText.isNotEmpty ? dirText : null,
-      ),
-    );
-  }
-  // Likewise: a passenger already accepted by another driver never carries a
-  // location to this driver, so no "مقبول من سائق آخر" marker is possible
-  // any more -- only this driver's own accepted passenger ever has one.
-  for (final r in session.acknowledged) {
-    if (!r.hasLocation) continue;
-    final mine = r.acknowledgedBy == me?.id;
-    markers.add(
-      MapMarkerData(
-        id: r.id,
-        position: MapLatLng(r.latitude!, r.longitude!),
-        kind: MapMarkerKind.passengerAcknowledged,
-        title: mine ? 'راكب قيد الوصول' : 'مقبول من سائق آخر',
-        acknowledgedByMe: mine,
       ),
     );
   }

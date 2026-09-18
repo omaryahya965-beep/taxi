@@ -1,5 +1,8 @@
 import 'enums.dart';
 
+/// A passenger's live presence: created by "أنا هون", removed by cancel or
+/// expiry. There is no driver assignment, offer, or pickup concept -- see
+/// docs/DISPATCH.md for the retired subsystem.
 class PassengerRequest {
   const PassengerRequest({
     required this.id,
@@ -10,12 +13,6 @@ class PassengerRequest {
     required this.status,
     this.direction,
     this.expiresAt,
-    this.acknowledgedBy,
-    this.acknowledgedAt,
-    this.pickedUpAt,
-    this.routeProgress,
-    this.hasPendingOffer = false,
-    this.previouslyOfferedToMe = false,
     required this.createdAt,
     required this.updatedAt,
   });
@@ -24,34 +21,16 @@ class PassengerRequest {
   final String passengerId;
   final String serviceId;
 
-  /// The exact pickup point, or null when the server withheld it: a driver
-  /// only ever receives coordinates for a request they hold the active offer
-  /// for (or, once accepted, that they themselves accepted). Every other
-  /// driver sees the request exists but never where it is. The passenger's
-  /// own view of their own request always has both.
+  /// The exact presence point, or null when the server withheld it: a
+  /// driver only ever receives coordinates for a passenger inside their own
+  /// eligible partition (same service/direction, on shift, in the service
+  /// area). Every other driver sees the presence exists but never where it
+  /// is. The passenger's own view of their own presence always has both.
   final double? latitude;
   final double? longitude;
   final RequestStatus status;
   final Direction? direction;
   final DateTime? expiresAt;
-  final String? acknowledgedBy;
-  final DateTime? acknowledgedAt;
-  final DateTime? pickedUpAt;
-  final double? routeProgress;
-
-  /// Whether *some* driver currently holds a live dispatch offer for this
-  /// request. Never says which driver -- that stays private -- so a driver
-  /// who does not hold it can tell "someone else has this right now" apart
-  /// from "nobody has this yet".
-  final bool hasPendingOffer;
-
-  /// True when this driver once held (and lost, via timeout or decline) an
-  /// offer for this still-waiting request -- the precondition for manually
-  /// claiming it via the same "أنا جاي" action, bypassing whoever currently
-  /// holds the automatic offer (see docs/DISPATCH.md "Manual claim"). Always
-  /// false once acknowledged, and false for the current offer holder (that
-  /// is a normal accept, not a manual claim).
-  final bool previouslyOfferedToMe;
   final DateTime createdAt;
   final DateTime updatedAt;
 
@@ -68,10 +47,10 @@ class PassengerRequest {
   bool get hasLocation => latitude != null && longitude != null;
 
   /// A null location on the wire means "not disclosed to you", never
-  /// "cleared": a partition-wide broadcast withholds it even for the driver
-  /// who legitimately already knows it from their own targeted offer event or
-  /// accept response. Reapplying such an update must not erase what we
-  /// already legitimately have.
+  /// "cleared": a partition-wide broadcast withholds it even for a driver
+  /// who legitimately already knows it from their own targeted event.
+  /// Reapplying such an update must not erase what we already legitimately
+  /// have.
   PassengerRequest withLocationPreservedFrom(PassengerRequest? previous) {
     if (hasLocation) return this;
     if (previous == null || !previous.hasLocation) return this;
@@ -79,10 +58,7 @@ class PassengerRequest {
   }
 
   bool isFresh({DateTime? now, int expiryHours = 2}) {
-    if (status != RequestStatus.waiting &&
-        status != RequestStatus.acknowledged) {
-      return false;
-    }
+    if (status != RequestStatus.waiting) return false;
     if (expiresAt != null) {
       final t = now ?? DateTime.now().toUtc();
       return t.isBefore(expiresAt!.toUtc());
@@ -101,13 +77,6 @@ class PassengerRequest {
       status: RequestStatusX.fromValue(json['status'] as String?),
       direction: DirectionX.fromValue(json['direction'] as String?),
       expiresAt: DateTime.tryParse(json['expires_at'] as String? ?? ''),
-      acknowledgedBy: json['acknowledged_by'] as String?,
-      acknowledgedAt:
-          DateTime.tryParse(json['acknowledged_at'] as String? ?? ''),
-      pickedUpAt: DateTime.tryParse(json['picked_up_at'] as String? ?? ''),
-      routeProgress: (json['route_progress'] as num?)?.toDouble(),
-      hasPendingOffer: json['has_pending_offer'] as bool? ?? false,
-      previouslyOfferedToMe: json['previously_offered_to_me'] as bool? ?? false,
       createdAt: DateTime.tryParse(json['created_at'] as String? ?? '') ??
           DateTime.now(),
       updatedAt: DateTime.tryParse(json['updated_at'] as String? ?? '') ??
@@ -124,12 +93,6 @@ class PassengerRequest {
         'status': status.value,
         'direction': direction?.value,
         'expires_at': expiresAt?.toIso8601String(),
-        'acknowledged_by': acknowledgedBy,
-        'acknowledged_at': acknowledgedAt?.toIso8601String(),
-        'picked_up_at': pickedUpAt?.toIso8601String(),
-        'route_progress': routeProgress,
-        'has_pending_offer': hasPendingOffer,
-        'previously_offered_to_me': previouslyOfferedToMe,
         'created_at': createdAt.toIso8601String(),
         'updated_at': updatedAt.toIso8601String(),
       };
@@ -138,12 +101,6 @@ class PassengerRequest {
     RequestStatus? status,
     Direction? direction,
     DateTime? expiresAt,
-    String? acknowledgedBy,
-    DateTime? acknowledgedAt,
-    DateTime? pickedUpAt,
-    double? routeProgress,
-    bool? hasPendingOffer,
-    bool? previouslyOfferedToMe,
     double? latitude,
     double? longitude,
   }) {
@@ -156,12 +113,6 @@ class PassengerRequest {
       status: status ?? this.status,
       direction: direction ?? this.direction,
       expiresAt: expiresAt ?? this.expiresAt,
-      acknowledgedBy: acknowledgedBy ?? this.acknowledgedBy,
-      acknowledgedAt: acknowledgedAt ?? this.acknowledgedAt,
-      pickedUpAt: pickedUpAt ?? this.pickedUpAt,
-      routeProgress: routeProgress ?? this.routeProgress,
-      hasPendingOffer: hasPendingOffer ?? this.hasPendingOffer,
-      previouslyOfferedToMe: previouslyOfferedToMe ?? this.previouslyOfferedToMe,
       createdAt: createdAt,
       updatedAt: DateTime.now(),
     );

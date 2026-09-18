@@ -9,7 +9,6 @@ from django.utils import timezone
 from common.choices import validate_direction
 from common.exceptions import Errors
 from common.geo import make_point
-from dispatch import service as dispatch_service
 from realtime.groups import fleet_group, user_group
 from realtime.publisher import EventType, Topic, publish_event, publish_revoke
 from services.models import Service
@@ -122,9 +121,6 @@ def start_service(user, *, service_id, direction, latitude, longitude, available
         driver.save()
         _record_history(driver, force=True)
         publish_driver_updated(driver)
-    # After commit: a driver who just came online is a new dispatch candidate
-    # for passengers already waiting in this partition.
-    dispatch_service.dispatch_partition(driver.service_id, driver.direction)
     return driver
 
 

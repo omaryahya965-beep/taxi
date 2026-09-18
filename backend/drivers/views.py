@@ -91,28 +91,6 @@ class DriverPassengersView(APIView):
         )
 
 
-class AcknowledgeView(APIView):
-    permission_classes = [IsDriver]
-    throttle_classes = [ScopedRateThrottle]
-    throttle_scope = "acknowledge"
-
-    def post(self, request, pk):
-        req = lifecycle.acknowledge_request(request.user, pk)
-        context = {"viewer_driver_id": req.acknowledged_by_id}
-        return Response(DriverViewRequestSerializer(req, context=context).data)
-
-
-class PickupView(APIView):
-    permission_classes = [IsDriver]
-    throttle_classes = [ScopedRateThrottle]
-    throttle_scope = "pickup"
-
-    def post(self, request, pk):
-        req = lifecycle.pickup_request(request.user, pk)
-        context = {"viewer_driver_id": req.acknowledged_by_id}
-        return Response(DriverViewRequestSerializer(req, context=context).data)
-
-
 class DriverReportView(APIView):
     permission_classes = [IsDriver]
 

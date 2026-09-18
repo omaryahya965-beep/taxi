@@ -23,8 +23,7 @@ class DjangoBackend {
   })  : auth = AuthApi(client, session),
         services = ServiceApi(client),
         passengers = PassengerApi(client),
-        drivers = DriverApi(client),
-        navigation = NavigationApi(client);
+        drivers = DriverApi(client);
 
   static Future<DjangoBackend> create(
     AppConfig config, {
@@ -59,7 +58,6 @@ class DjangoBackend {
   final ServiceApi services;
   final PassengerApi passengers;
   final DriverApi drivers;
-  final NavigationApi navigation;
   final RealtimeSocketConnector? socketConnector;
 
   RealtimeWebSocketClient? _driverSocket;

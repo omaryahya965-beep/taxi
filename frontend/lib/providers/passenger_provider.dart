@@ -49,8 +49,6 @@ class PassengerSession {
   final RouteConfig? route;
 
   bool get isWaiting => myRequest != null && myRequest!.isActive;
-  bool get isAcknowledged =>
-      myRequest != null && myRequest!.status == RequestStatus.acknowledged;
 
   /// Where "you are" on the map: live GPS when it is near the service,
   /// otherwise the service's own center (null before either is known).
@@ -63,17 +61,10 @@ class PassengerSession {
     return r?.center;
   }
 
-  /// Active drivers near the passenger.
-  ///
-  /// Once a driver has accepted, only that driver is shown: dispatch has
-  /// already chosen who is coming, and leaving other vehicles on the map made
-  /// it look as though any of them might be the one.
+  /// Every active driver near the passenger -- a live presence map, not an
+  /// assignment: no driver is ever singled out as "coming to you".
   List<Driver> get nearbyDrivers {
     final origin = mapOrigin;
-    final acknowledgedBy = isAcknowledged ? myRequest!.acknowledgedBy : null;
-    if (acknowledgedBy != null) {
-      return drivers.where((d) => d.id == acknowledgedBy && d.latitude != null).toList();
-    }
     if (origin == null) {
       return drivers.where((d) => d.isActiveNow()).toList();
     }

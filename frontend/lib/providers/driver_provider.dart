@@ -8,7 +8,6 @@ import '../core/utils/dev_log.dart';
 import '../core/utils/gps_write_gate.dart';
 import '../core/utils/navigation_geo.dart';
 import '../core/utils/validators.dart';
-import '../models/driver_offer.dart';
 import '../models/enums.dart';
 import '../models/profile.dart';
 import '../services/dev/dev_location_override.dart';
@@ -16,18 +15,18 @@ import '../services/location_service.dart';
 import 'auth_provider.dart';
 import 'service_provider.dart';
 
+/// Driver session state: presence-only live map. The driver sees every
+/// active passenger in their own partition; there is no assignment, offer,
+/// or pickup concept -- see docs/DISPATCH.md for the retired subsystem.
 class DriverSession {
   const DriverSession({
     this.driver,
     this.direction = Direction.aToB,
     this.waiting = const [],
-    this.acknowledged = const [],
-    this.offer,
     this.liveGps,
     this.heading,
     this.tracking = false,
     this.loading = false,
-    this.busyRequestIds = const {},
     this.error,
     this.reconnecting = false,
     this.offline = false,
@@ -38,28 +37,12 @@ class DriverSession {
   final Driver? driver;
   final Direction direction;
 
-  /// Both lists come from the same realtime keyed store (snapshot + deltas),
-  /// so the waiting count and the map markers can never disagree.
+  /// Every active passenger presence in this driver's partition (same
+  /// service/direction, inside the service area) -- comes from the realtime
+  /// keyed store (snapshot + deltas), so the count and the map markers can
+  /// never disagree.
   final List<PassengerRequest> waiting;
-  final List<PassengerRequest> acknowledged;
 
-  /// The passenger dispatch has offered to this driver, exclusively.
-  /// Null whenever there is nothing this driver is allowed to accept.
-  final DriverOffer? offer;
-
-  /// The offered passenger, resolved against the live realtime store so the
-  /// card follows their latest position rather than the offer's snapshot.
-  PassengerRequest? get offeredRequest {
-    final current = offer;
-    if (current == null) return null;
-    for (final request in waiting) {
-      if (request.id == current.requestId) return request;
-    }
-    final fallback = current.request;
-    return fallback != null && fallback.isActive ? fallback : null;
-  }
-
-  bool get hasLiveOffer => offer != null && offer!.isLive && offeredRequest != null;
   final LatLngPoint? liveGps;
 
   /// Direction of travel for the vehicle marker (degrees from north).
@@ -68,9 +51,6 @@ class DriverSession {
 
   /// Start/end service in flight.
   final bool loading;
-
-  /// Requests with an acknowledge/pickup call in flight.
-  final Set<String> busyRequestIds;
   final String? error;
   final bool reconnecting;
   final bool offline;
@@ -81,14 +61,10 @@ class DriverSession {
     Driver? driver,
     Direction? direction,
     List<PassengerRequest>? waiting,
-    List<PassengerRequest>? acknowledged,
-    DriverOffer? offer,
-    bool clearOffer = false,
     LatLngPoint? liveGps,
     double? heading,
     bool? tracking,
     bool? loading,
-    Set<String>? busyRequestIds,
     String? error,
     bool? reconnecting,
     bool? offline,
@@ -99,13 +75,10 @@ class DriverSession {
       driver: driver ?? this.driver,
       direction: direction ?? this.direction,
       waiting: waiting ?? this.waiting,
-      acknowledged: acknowledged ?? this.acknowledged,
-      offer: clearOffer ? null : (offer ?? this.offer),
       liveGps: liveGps ?? this.liveGps,
       heading: heading ?? this.heading,
       tracking: tracking ?? this.tracking,
       loading: loading ?? this.loading,
-      busyRequestIds: busyRequestIds ?? this.busyRequestIds,
       error: error,
       reconnecting: reconnecting ?? this.reconnecting,
       offline: offline ?? this.offline,
@@ -117,7 +90,6 @@ class DriverSession {
 
 class DriverController extends Notifier<DriverSession> {
   StreamSubscription<List<PassengerRequest>>? _waitSub;
-  StreamSubscription<DriverOffer?>? _offerSub;
   StreamSubscription<LatLngPoint>? _gpsSub;
   Timer? _heartbeat;
   final _gate = GpsWriteGate();
@@ -161,7 +133,6 @@ class DriverController extends Notifier<DriverSession> {
         loading: false,
       );
       _listenWaiting(service.id);
-      _listenOffers();
       final perm = await ref.read(locationServiceProvider).checkPermission();
       state = state.copyWith(permission: perm);
       if (perm == LocationPermissionUi.granted) {
@@ -177,35 +148,6 @@ class DriverController extends Notifier<DriverSession> {
     }
   }
 
-  void _listenOffers() {
-    unawaited(_offerSub?.cancel());
-    _offerSub = ref.read(driverRepositoryProvider).watchOffer().listen(
-      (offer) {
-        state = offer == null ? state.copyWith(clearOffer: true) : state.copyWith(offer: offer);
-        // [DEV-OFFER] why the card does or does not show, remove with the
-        // dev location override.
-        devLog('[DEV-OFFER] session.offer=${state.offer?.id} '
-            'isLive=${state.offer?.isLive} '
-            'offeredRequest=${state.offeredRequest?.id} '
-            'waitingIds=${state.waiting.map((r) => r.id).toList()} '
-            '=> hasLiveOffer=${state.hasLiveOffer}');
-      },
-      // An offer stream problem must never take the dashboard down: without a
-      // card the driver simply sees no passenger to accept.
-      onError: (Object _) => state = state.copyWith(clearOffer: true),
-    );
-  }
-
-  /// "تخطي": hand the passenger back to dispatch for the next driver.
-  Future<void> declineOffer() async {
-    final current = state.offer;
-    if (current == null || state.busyRequestIds.contains(current.requestId)) return;
-    await _withRequestLock(current.requestId, () async {
-      await ref.read(driverRepositoryProvider).declineOffer(current.requestId);
-      if (state.offer?.id == current.id) state = state.copyWith(clearOffer: true);
-    });
-  }
-
   void _listenWaiting(String serviceId) {
     unawaited(_waitSub?.cancel());
     _waitSub = ref
@@ -215,7 +157,6 @@ class DriverController extends Notifier<DriverSession> {
       (list) {
         state = state.copyWith(
           waiting: [for (final r in list) if (r.status == RequestStatus.waiting && r.isActive) r],
-          acknowledged: [for (final r in list) if (r.status == RequestStatus.acknowledged && r.isActive) r],
           reconnecting: false,
           offline: false,
           error: null,
@@ -273,7 +214,7 @@ class DriverController extends Notifier<DriverSession> {
     state = state.copyWith(driver: updated);
     if (state.tracking) {
       // New partition: drop the old list and resubscribe (snapshot + deltas).
-      state = state.copyWith(waiting: const [], acknowledged: const []);
+      state = state.copyWith(waiting: const []);
       _listenWaiting(updated.serviceId);
     }
   }
@@ -320,46 +261,6 @@ class DriverController extends Notifier<DriverSession> {
       );
       rethrow;
     }
-  }
-
-  Future<T?> _withRequestLock<T>(String requestId, Future<T> Function() action) async {
-    if (state.busyRequestIds.contains(requestId)) return null;
-    state = state.copyWith(busyRequestIds: {...state.busyRequestIds, requestId});
-    try {
-      return await action();
-    } finally {
-      state = state.copyWith(
-        busyRequestIds: {...state.busyRequestIds}..remove(requestId),
-        error: state.error,
-      );
-    }
-  }
-
-  /// "أنا جاي". The realtime store applies the resulting event; the local
-  /// update below only makes the change visible before the event arrives.
-  Future<void> acknowledgePassenger(String requestId) async {
-    await _withRequestLock(requestId, () async {
-      final ack = await ref.read(driverRepositoryProvider).acknowledgePassenger(requestId);
-      final consumed = state.offer?.requestId == requestId;
-      state = state.copyWith(
-        waiting: state.waiting.where((r) => r.id != requestId).toList(),
-        acknowledged: [...state.acknowledged.where((r) => r.id != requestId), ack],
-        clearOffer: consumed,
-      );
-    });
-  }
-
-  /// "تم الالتقاط".
-  Future<void> pickupPassenger(String requestId) async {
-    await _withRequestLock(requestId, () async {
-      await ref.read(driverRepositoryProvider).pickupPassenger(requestId);
-      state = state.copyWith(
-        acknowledged: state.acknowledged.where((r) => r.id != requestId).toList(),
-        driver: state.driver?.copyWith(
-          availableSeats: (state.driver!.availableSeats - 1).clamp(0, 20),
-        ),
-      );
-    });
   }
 
   Future<void> _ensureGpsWatch() async {
@@ -409,28 +310,6 @@ class DriverController extends Notifier<DriverSession> {
   }
 
   static const _minBearingMoveMeters = 6.0;
-
-  /// Push the current position immediately (bypassing the write gate), e.g.
-  /// right before requesting a pickup route so the server routes from here.
-  Future<void> syncLocationNow() async {
-    final point = _lastPoint;
-    final driver = state.driver;
-    if (!state.tracking || point == null || driver == null) return;
-    final now = DateTime.now().toUtc();
-    _gate.markWritten(latitude: point.latitude, longitude: point.longitude, now: now);
-    try {
-      final updated = await ref.read(driverRepositoryProvider).updateLocation(
-            driverId: driver.id,
-            latitude: point.latitude,
-            longitude: point.longitude,
-            availableSeats: driver.availableSeats.clamp(0, 20),
-            heading: state.heading,
-          );
-      if (state.tracking) state = state.copyWith(driver: updated);
-    } catch (_) {
-      // The routing call reports its own failure; location sync is best effort.
-    }
-  }
 
   /// Keeps a stationary driver visible (the server hides drivers silent for
   /// 90 s); the gate spaces stationary writes far apart.
@@ -523,7 +402,6 @@ class DriverController extends Notifier<DriverSession> {
         tracking: false,
         loading: false,
         waiting: const [],
-        acknowledged: const [],
         error: null,
       );
     } catch (e) {
@@ -551,11 +429,8 @@ class DriverController extends Notifier<DriverSession> {
     } else {
       await _stopGps();
       final wait = _waitSub;
-      final offers = _offerSub;
       _waitSub = null;
-      _offerSub = null;
       await wait?.cancel();
-      await offers?.cancel();
       await ref.read(passengerRepositoryProvider).disposeWatch();
     }
   }
@@ -564,13 +439,10 @@ class DriverController extends Notifier<DriverSession> {
     _heartbeat?.cancel();
     _heartbeat = null;
     final wait = _waitSub;
-    final offers = _offerSub;
     final gps = _gpsSub;
     _waitSub = null;
-    _offerSub = null;
     _gpsSub = null;
     await wait?.cancel();
-    await offers?.cancel();
     await gps?.cancel();
     await ref.read(passengerRepositoryProvider).disposeWatch();
     await ref.read(locationServiceProvider).stop();

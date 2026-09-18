@@ -144,26 +144,3 @@ def wait_here(client, service, direction="a_to_b", lat=TIRA[0], lng=TIRA[1]):
         {"service_id": str(service.id), "direction": direction, "latitude": lat, "longitude": lng},
         format="json",
     )
-
-
-def offer_to(request_id, driver_user):
-    """Put the pending dispatch offer for a request in one driver's hands.
-
-    Dispatch normally does this by itself; tests that set a request up before
-    the driver exists (or that need a specific driver to hold the offer) use
-    this instead of reaching into the model.
-    """
-    from dispatch.models import DriverOffer, OfferStatus
-    from dispatch.service import offer_next
-    from passengers.models import PassengerRequest
-
-    DriverOffer.objects.filter(request_id=request_id, status=OfferStatus.PENDING).update(
-        status=OfferStatus.CANCELLED
-    )
-    request = PassengerRequest.objects.select_related("service").get(pk=request_id)
-    offer = offer_next(request, retry_round=True)
-    assert offer is not None, "no eligible driver to offer the request to"
-    assert str(offer.driver.user_id) == str(driver_user.id), (
-        f"offer went to {offer.driver.user_id}, expected {driver_user.id}"
-    )
-    return offer

@@ -152,11 +152,11 @@ void main() {
       expect(emissions, isEmpty);
 
       server.event(
-        'passenger_acknowledged',
+        'passenger_updated',
         'my_requests',
-        requestJson(id: 'mine', status: 'acknowledged', acknowledgedBy: 'd1', passengerId: 'guest-1', updatedAt: DateTime.now().toUtc().add(const Duration(seconds: 1))),
+        requestJson(id: 'mine', latitude: 31.91, passengerId: 'guest-1', updatedAt: DateTime.now().toUtc().add(const Duration(seconds: 1))),
       );
-      await eventually(() => emissions.isNotEmpty && emissions.last.single.acknowledgedBy == 'd1');
+      await eventually(() => emissions.isNotEmpty && emissions.last.single.latitude == 31.91);
       await repo.disposeWatch();
       await backend.closeRealtime();
     });

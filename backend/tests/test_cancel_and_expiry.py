@@ -46,28 +46,6 @@ def test_driver_cannot_cancel_passenger_request(service, guest, driver_user):
     assert cancel(driver_client(driver_user), request_id).status_code == 403
 
 
-def test_acknowledged_request_can_be_cancelled_by_passenger(service, guest, driver_user):
-    owner, _ = guest
-    request_id = wait_here(owner, service).json()["id"]
-    dclient = driver_client(driver_user)
-    start_shift(dclient, service)
-    dclient.post(f"/api/v1/driver/passengers/{request_id}/acknowledge/")
-    assert cancel(owner, request_id).json()["status"] == "cancelled"
-    assert dclient.get("/api/v1/driver/passengers/").json()["results"] == []
-
-
-def test_picked_up_request_cannot_be_cancelled(service, guest, driver_user):
-    owner, _ = guest
-    request_id = wait_here(owner, service).json()["id"]
-    dclient = driver_client(driver_user)
-    start_shift(dclient, service)
-    dclient.post(f"/api/v1/driver/passengers/{request_id}/acknowledge/")
-    dclient.post(f"/api/v1/driver/passengers/{request_id}/pickup/")
-    response = cancel(owner, request_id)
-    assert response.status_code == 409
-    assert response.json()["error"]["details"]["status"] == "picked_up"
-
-
 def test_cancelling_an_expired_request_reports_expiry(service, guest):
     owner, _ = guest
     request_id = wait_here(owner, service).json()["id"]
@@ -91,20 +69,20 @@ def test_expired_requests_are_hidden_before_the_job_runs(service, guest, driver_
 def test_expiry_job_transitions_and_broadcasts(service, guest, driver_user):
     owner, _ = guest
     waiting_id = wait_here(owner, service, "a_to_b").json()["id"]
-    acked_id = wait_here(owner, service, "b_to_a").json()["id"]
-    dclient = driver_client(driver_user)
-    start_shift(dclient, service, "b_to_a")
-    dclient.post(f"/api/v1/driver/passengers/{acked_id}/acknowledge/")
+    other_owner, _ = new_guest_client()
+    other_waiting_id = wait_here(other_owner, service, "b_to_a").json()["id"]
     fresh_owner, _ = new_guest_client()
     fresh_id = wait_here(fresh_owner, service).json()["id"]
 
-    PassengerRequest.objects.filter(pk__in=[waiting_id, acked_id]).update(expires_at=timezone.now() - timedelta(seconds=1))
+    PassengerRequest.objects.filter(pk__in=[waiting_id, other_waiting_id]).update(
+        expires_at=timezone.now() - timedelta(seconds=1)
+    )
 
     with mock.patch("passengers.lifecycle.publish_event") as publish:
         assert expire_due_requests() == 2
     statuses = dict(PassengerRequest.objects.values_list("id", "status"))
     assert statuses[uuid.UUID(waiting_id)] == "expired"
-    assert statuses[uuid.UUID(acked_id)] == "expired"
+    assert statuses[uuid.UUID(other_waiting_id)] == "expired"
     assert statuses[uuid.UUID(fresh_id)] == "waiting"
 
     removed = [c.kwargs for c in publish.call_args_list if c.kwargs["event_type"] == "passenger_removed"]

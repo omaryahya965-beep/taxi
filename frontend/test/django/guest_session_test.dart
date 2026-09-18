@@ -53,10 +53,9 @@ void main() {
             return jsonResponse({
               'request': requestJson(
                 id: 'r-restored',
-                status: 'acknowledged',
+                status: 'waiting',
                 direction: 'b_to_a',
                 passengerId: 'guest-1',
-                acknowledgedBy: 'd1',
               ),
             });
           }
@@ -74,7 +73,7 @@ void main() {
           .activeFor(passengerId: 'guest-1', serviceId: 'svc-1');
 
       expect(restored!.id, 'r-restored');
-      expect(restored.status, RequestStatus.acknowledged);
+      expect(restored.status, RequestStatus.waiting);
       expect(restored.direction, Direction.bToA);
       expect(requests, ['POST /api/v1/passenger/session/', 'GET /api/v1/passenger/request/current/']);
     });

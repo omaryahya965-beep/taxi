@@ -1,9 +1,10 @@
 # Maps and geometry
 
-Owns: the service route, the service-area polygon, how both maps are framed,
-the outside-area visual mask, and pickup navigation. Read this before
-touching `backend/services/geometry.py`, `backend/services/models.py`
-(geometry fields), or `frontend/lib/services/map/`.
+Owns: the service route (visual context only), the service-area polygon, and
+how both maps are framed and masked. Read this before touching
+`backend/services/geometry.py`, `backend/services/models.py` (geometry
+fields), or `frontend/lib/services/map/`. There is no dynamic pickup
+navigation in this product — see `docs/DISPATCH.md`.
 
 ## Two independent input geometries (never mix these)
 
@@ -60,8 +61,8 @@ for current values.
 ## Flutter map rendering (`frontend/lib/services/map/osm_map_view.dart`)
 
 Layer order, bottom to top: OSM tiles → **outside-area mask** → service-area
-polygon (light-blue bubble) → service route polyline → pickup-route polyline
-(when navigating) → office landmark marker → operational markers.
+polygon (light-blue bubble) → service route polyline (static visual context
+only) → office landmark marker → operational markers.
 
 * **Outside-area mask**: one `fm.Polygon` whose outer ring is a world-covering
   rectangle and whose `holePointsList` is the service-area shape(s) — the
@@ -80,23 +81,12 @@ polygon (light-blue bubble) → service route polyline → pickup-route polyline
   later is a backend-only change (admin, management commands, or
   `PUT /services/{id}/service-area/`), never a Flutter change.
 
-## Pickup navigation (dynamic, separate from the service route)
+## No pickup navigation
 
-`navigation/pickup.py` (backend) + `frontend/lib/providers/pickup_navigation_provider.dart`.
-Computed on demand from server-derived driver/passenger positions, never
-stored, cached ~20 s per ~15 m origin grid cell
-(`NAVIGATION.PICKUP_ROUTE_CACHE_SECONDS`). Reroute policy
-(`frontend/lib/core/utils/reroute_policy.dart`): never faster than 10 s
-between attempts, reroute if >60 m off route or >300 m moved, treat a route
->90 s old + >25 m moved as stale, exponential backoff (5→60 s cap) on
-failure. On routing failure the acknowledged state is untouched — markers
-stay, a dashed straight line shows the relationship, panel shows "تعذر
-تحديث مسار الوصول".
-
-**Do not touch this subsystem while working on dispatch or visibility
-changes** — it has been explicitly protected from side effects multiple
-times in this project's history because it's independently correct and
-tested.
+Navigation is not a feature of this product. There is no dynamic driver→
+passenger routing, no ETA calculation, and no rerouting — the fixed service
+route (`Service.route_geom`) is shown only as static visual map context. See
+`docs/DISPATCH.md` for the pickup-navigation subsystem that was removed.
 
 ## Driver GPS override (dev-only — see `DEV_TESTING.md` for full detail)
 
@@ -114,6 +104,6 @@ approach has no such dependency.
 ## Tests
 
 `backend/tests/test_service_area.py`, `test_spatial.py`,
-`frontend/test/navigation/route_config_service_area_test.dart`,
-`frontend/test/dispatch/dispatch_test.dart` (mask/camera-constraint cases),
+`frontend/test/route_config_service_area_test.dart`,
+`frontend/test/map_and_privacy_test.dart` (mask/camera-constraint cases),
 `frontend/test/dev/dev_location_override_test.dart`.

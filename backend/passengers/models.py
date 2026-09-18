@@ -100,17 +100,20 @@ class PassengerRequest(models.Model):
     location = models.PointField(srid=4326)
     status = models.CharField(max_length=16, choices=RequestStatus.choices, default=RequestStatus.WAITING)
 
+    # Legacy dispatch-era columns, intentionally retained (not dropped) to
+    # avoid schema churn -- see docs/DISPATCH.md and docs/CURRENT_STATE.md.
+    # The presence-only product never writes to these anymore: a request only
+    # ever moves WAITING -> CANCELLED / EXPIRED now, so ACKNOWLEDGED/PICKED_UP
+    # and these fields are dead at runtime, kept only for old rows.
     acknowledged_by = models.ForeignKey(
         "drivers.Driver", on_delete=models.SET_NULL, null=True, blank=True, related_name="acknowledged_requests"
     )
     acknowledged_at = models.DateTimeField(null=True, blank=True)
     picked_up_at = models.DateTimeField(null=True, blank=True)
+    dispatch_started_at = models.DateTimeField(null=True, blank=True)
+
     cancelled_at = models.DateTimeField(null=True, blank=True)
     expired_at = models.DateTimeField(null=True, blank=True)
-
-    # Set once the server began looking for a driver (see dispatch/service.py).
-    # Offer state itself lives in dispatch.DriverOffer, never on this row.
-    dispatch_started_at = models.DateTimeField(null=True, blank=True)
 
     expires_at = models.DateTimeField()
     created_at = models.DateTimeField(auto_now_add=True)

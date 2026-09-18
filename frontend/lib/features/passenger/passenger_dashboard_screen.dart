@@ -13,10 +13,7 @@ import '../../core/utils/geo_utils.dart';
 import '../../core/utils/validators.dart';
 import '../../models/enums.dart';
 import '../../models/profile.dart';
-import '../../core/utils/navigation_format.dart';
-import '../../providers/map_lines_provider.dart';
 import '../../providers/map_provider.dart';
-import '../../providers/passenger_eta_provider.dart';
 import '../../providers/passenger_provider.dart';
 import '../../providers/service_provider.dart';
 import '../../services/map/map_camera.dart';
@@ -230,7 +227,7 @@ class _PassengerDashboardScreenState
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text(
-              'تم تسجيل موقعك. جاري البحث عن أقرب سائق إليك.',
+              'أنت ظاهر للسائقين الآن.',
             ),
             backgroundColor: AppDesignTokens.acknowledged,
           ),
@@ -259,7 +256,6 @@ class _PassengerDashboardScreenState
       return (
         direction: s.direction,
         isWaiting: s.isWaiting,
-        isAcknowledged: s.isAcknowledged,
         loading: s.loading,
         busy: s.busy,
         waitingSince: s.myRequest?.createdAt,
@@ -280,12 +276,10 @@ class _PassengerDashboardScreenState
               builder: (context, ref, _) {
                 final markers = ref.watch(passengerMarkersProvider);
                 final routeConfig = ref.watch(routeConfigProvider).valueOrNull;
-                final lines = ref.watch(passengerPickupLinesProvider);
                 final origin = ref.read(passengerControllerProvider).mapOrigin;
                 return ServiceMapView(
                   markers: markers,
                   routeConfig: routeConfig,
-                  lines: lines,
                   userLocation: origin == null ? null : MapLatLng(origin.latitude, origin.longitude),
                   onMarkerTap: _openDriver,
                   onCreated: (c) => setState(() => _map = c),
@@ -471,7 +465,7 @@ class _PassengerDashboardScreenState
                       borderRadius: AppDesignTokens.br24,
                       border: Border.all(color: AppDesignTokens.border),
                     ),
-                    child: _buildBottomCardContent(view.isWaiting, view.isAcknowledged, view.loading || view.busy, view.waitingSince),
+                    child: _buildBottomCardContent(view.isWaiting, view.loading || view.busy, view.waitingSince),
                   ),
                 ),
               ),
@@ -484,78 +478,10 @@ class _PassengerDashboardScreenState
 
   Widget _buildBottomCardContent(
     bool isWaiting,
-    bool isAcknowledged,
     bool busy,
     DateTime? waitingSince,
   ) {
-    // 1. Acknowledged: Driver in route
-    if (isAcknowledged) {
-      return Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Row(
-            children: [
-              Container(
-                width: 44,
-                height: 44,
-                decoration: BoxDecoration(
-                  color: AppDesignTokens.acknowledgedBg,
-                  shape: BoxShape.circle,
-                ),
-                child: const Icon(Icons.directions_bus_rounded,
-                    color: AppDesignTokens.acknowledged, size: 24),
-              ),
-              const SizedBox(width: AppDesignTokens.space12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: const [
-                    Text(
-                      'السائق جاي إليك',
-                      style: TextStyle(
-                        fontSize: 17,
-                        fontWeight: FontWeight.w800,
-                        color: AppDesignTokens.acknowledged,
-                      ),
-                    ),
-                    SizedBox(height: 2),
-                    _PassengerEtaLine(),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: AppDesignTokens.space16),
-          SizedBox(
-            width: double.infinity,
-            height: AppDesignTokens.secondaryButtonHeight,
-            child: OutlinedButton.icon(
-              style: OutlinedButton.styleFrom(
-                foregroundColor: AppDesignTokens.error,
-                side: const BorderSide(color: AppDesignTokens.error, width: 1.5),
-                shape: RoundedRectangleBorder(
-                  borderRadius: AppDesignTokens.br16,
-                ),
-              ),
-              icon: busy
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.close_rounded, size: 20),
-              label: const Text(
-                'إلغاء الطلب',
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-              ),
-              onPressed: busy ? null : _onWaitPressed,
-            ),
-          ),
-        ],
-      );
-    }
-
-    // 2. Waiting: Active request waiting for driver
+    // Active presence: visible to drivers.
     if (isWaiting) {
       return Column(
         mainAxisSize: MainAxisSize.min,
@@ -575,8 +501,8 @@ class _PassengerDashboardScreenState
                   ),
                   const SizedBox(width: 8),
                   const Text(
-                    'جاري البحث عن أقرب سائق...',
-                    key: ValueKey('searching-driver'),
+                    'أنت ظاهر للسائقين الآن',
+                    key: ValueKey('passenger-visible'),
                     style: TextStyle(
                       fontSize: 16,
                       fontWeight: FontWeight.w800,
@@ -589,17 +515,6 @@ class _PassengerDashboardScreenState
                 since: waitingSince ?? DateTime.now(),
               ),
             ],
-          ),
-          const SizedBox(height: AppDesignTokens.space8),
-          const Align(
-            alignment: Alignment.centerRight,
-            child: Text(
-              'نختار لك أقرب سائق متاح حسب زمن الوصول الفعلي على الطريق.',
-              style: TextStyle(
-                fontSize: 13,
-                color: AppDesignTokens.textSecondary,
-              ),
-            ),
           ),
           const SizedBox(height: AppDesignTokens.space16),
           SizedBox(
@@ -621,7 +536,7 @@ class _PassengerDashboardScreenState
                     )
                   : const Icon(Icons.close_rounded, size: 20),
               label: const Text(
-                'إلغاء الانتظار',
+                'إلغاء',
                 style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
               ),
               onPressed: busy ? null : _onWaitPressed,
@@ -631,7 +546,7 @@ class _PassengerDashboardScreenState
       );
     }
 
-    // 3. Idle: Ready to wait
+    // Idle: ready to become visible
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -706,31 +621,6 @@ class _PassengerDashboardScreenState
           ),
         ),
       ],
-    );
-  }
-}
-
-
-/// Distance / ETA of the acknowledging driver; rebuilds only on ETA changes.
-class _PassengerEtaLine extends ConsumerWidget {
-  const _PassengerEtaLine();
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final eta = ref.watch(passengerEtaProvider);
-    final route = eta.route;
-    final String text;
-    if (route != null) {
-      text = 'على بعد ${NavigationFormat.distance(route.distanceM)} · ${NavigationFormat.eta(route.durationS)}';
-    } else if (eta.failed) {
-      text = 'تعذر تحديث مسار الوصول';
-    } else {
-      text = 'قبِل السائق طلبك وهو متوجه لموقعك الآن';
-    }
-    return Text(
-      text,
-      key: const ValueKey('passenger-eta'),
-      style: const TextStyle(fontSize: 12, color: AppDesignTokens.textSecondary),
     );
   }
 }

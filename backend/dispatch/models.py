@@ -1,3 +1,13 @@
+"""Legacy dispatch data model.
+
+The dispatch subsystem (nearest-driver offers, exclusivity, manual claim) was
+removed from the product -- see docs/DISPATCH.md. This table and its rows are
+intentionally retained (not dropped, to avoid schema churn on existing dev/
+prod databases) but nothing in the current runtime creates, reads, or writes
+a ``DriverOffer`` anymore. Kept read-only in the admin for historical
+inspection only.
+"""
+
 import uuid
 
 from django.db import models

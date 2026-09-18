@@ -7,13 +7,12 @@ import 'fakes.dart';
 void main() {
   group('REST mapping', () {
     test('driver-view passenger request maps without passenger identity, exact coordinates', () {
-      final json = requestJson(id: 'r1', acknowledgedBy: 'd1', status: 'acknowledged');
+      final json = requestJson(id: 'r1', status: 'waiting');
       final req = DjangoMappers.passengerRequest(json);
       expect(req.id, 'r1');
       expect(req.passengerId, '');
-      expect(req.status, RequestStatus.acknowledged);
+      expect(req.status, RequestStatus.waiting);
       expect(req.direction, Direction.aToB);
-      expect(req.acknowledgedBy, 'd1');
       expect(req.latitude, 31.9051234567891);
       expect(req.longitude, 35.1981234567891);
       expect(req.isActive, isTrue);

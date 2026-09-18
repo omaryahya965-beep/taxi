@@ -164,22 +164,6 @@ class DriverApi {
   Future<List<Map<String, dynamic>>> passengers() async =>
       _results(await _client.get('/api/v1/driver/passengers/', auth: ApiAuth.driver));
 
-  Future<Map<String, dynamic>> acknowledge(String requestId) async =>
-      _map(await _client.post('/api/v1/driver/passengers/$requestId/acknowledge/', auth: ApiAuth.driver));
-
-  Future<Map<String, dynamic>> pickup(String requestId) async =>
-      _map(await _client.post('/api/v1/driver/passengers/$requestId/pickup/', auth: ApiAuth.driver));
-
-  /// The dispatch offer this driver currently holds, if any. Authoritative
-  /// snapshot behind the realtime offer events (used after a reconnect).
-  Future<Map<String, dynamic>> currentOffer() async =>
-      _map(await _client.get('/api/v1/driver/offer/', auth: ApiAuth.driver));
-
-  /// "تخطي": give the passenger up so the next-best driver is tried.
-  Future<void> declineOffer(String requestId) async {
-    await _client.post('/api/v1/driver/passengers/$requestId/decline/', auth: ApiAuth.driver);
-  }
-
   Future<void> report({required String reportType, double? latitude, double? longitude}) async {
     await _client.post(
       '/api/v1/driver/reports/',
@@ -187,20 +171,4 @@ class DriverApi {
       auth: ApiAuth.driver,
     );
   }
-}
-
-/// Dynamic pickup routes. Positions are derived by the server from the
-/// authenticated principal; the client only names the request.
-class NavigationApi {
-  NavigationApi(this._client);
-
-  final ApiClient _client;
-
-  Future<Map<String, dynamic>> pickupRoute(String requestId, {required ApiAuth auth}) async => _map(
-        await _client.get(
-          '/api/v1/navigation/pickup-route/',
-          query: {'request_id': requestId},
-          auth: auth,
-        ),
-      );
 }

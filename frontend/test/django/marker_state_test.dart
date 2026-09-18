@@ -59,9 +59,6 @@ void main() {
   });
 
   test('driver markers and waiting count come from the same list', () {
-    final ack = DjangoMappers.passengerRequest(
-      requestJson(id: 'r2', status: 'acknowledged', acknowledgedBy: 'driver-1'),
-    );
     final now = DateTime.now().toUtc();
     final me = Driver(
       id: 'driver-1',
@@ -76,7 +73,7 @@ void main() {
       createdAt: now,
       updatedAt: now,
     );
-    final session = DriverSession(driver: me, waiting: [pickup], acknowledged: [ack], tracking: true);
+    final session = DriverSession(driver: me, waiting: [pickup], tracking: true);
     final container = ProviderContainer(overrides: [
       driverControllerProvider.overrideWith(() => _FixedDriverController(session)),
     ]);
@@ -86,7 +83,5 @@ void main() {
     final waitingMarkers = markers.where((m) => m.kind == MapMarkerKind.passengerWaiting).toList();
     expect(waitingMarkers, hasLength(session.waiting.length));
     expect(waitingMarkers.single.position.latitude, pickupLat);
-    final acked = markers.singleWhere((m) => m.kind == MapMarkerKind.passengerAcknowledged);
-    expect(acked.acknowledgedByMe, isTrue);
   });
 }

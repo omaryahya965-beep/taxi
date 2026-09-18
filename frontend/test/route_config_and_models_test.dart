@@ -89,16 +89,8 @@ void main() {
       expect(expiredReq.isExpired, isTrue);
       expect(expiredReq.isActive, isFalse);
 
-      final ackReq = activeReq.copyWith(
-        status: RequestStatus.acknowledged,
-        acknowledgedBy: 'driver-1',
-      );
-      expect(ackReq.isActive, isTrue);
-
-      final pickedUpReq = activeReq.copyWith(
-        status: RequestStatus.pickedUp,
-      );
-      expect(pickedUpReq.isActive, isFalse);
+      final cancelledReq = activeReq.copyWith(status: RequestStatus.cancelled);
+      expect(cancelledReq.isActive, isFalse);
     });
   });
 }

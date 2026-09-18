@@ -24,13 +24,8 @@ class PassengerRequestStore {
   static const addOrUpdateEvents = {
     'passenger_added',
     'passenger_updated',
-    'passenger_acknowledged',
   };
-  static const removalEvents = {'passenger_removed', 'passenger_picked_up'};
-
-  /// Carries only `{id, has_pending_offer}` -- a flag patch, not a full
-  /// request payload, so it is applied separately from [addOrUpdateEvents].
-  static const offerStatusEvent = 'passenger_offer_status';
+  static const removalEvents = {'passenger_removed'};
 
   Map<String, PassengerRequest> get items => Map.unmodifiable(_items);
 
@@ -42,9 +37,6 @@ class PassengerRequestStore {
 
   List<PassengerRequest> get waiting =>
       values.where((r) => r.status == RequestStatus.waiting).toList();
-
-  List<PassengerRequest> get acknowledged =>
-      values.where((r) => r.status == RequestStatus.acknowledged).toList();
 
   bool get isEmpty => _items.isEmpty;
 
@@ -67,19 +59,6 @@ class PassengerRequestStore {
     final data = message.data;
     final id = data['id'] as String?;
     if (id == null) return false;
-
-    if (message.type == offerStatusEvent) {
-      // A flag patch on whatever is already stored: never says which driver
-      // holds the offer, so there is nothing here to reconstruct a full
-      // request from if the item is not already known locally.
-      final hasPending = data['has_pending_offer'] as bool?;
-      final existing = _items[id];
-      if (existing == null || hasPending == null || existing.hasPendingOffer == hasPending) {
-        return false;
-      }
-      _items[id] = existing.copyWith(hasPendingOffer: hasPending);
-      return true;
-    }
 
     if (removalEvents.contains(message.type)) {
       // Removal payloads are minimal ({id, status, updated_at}).

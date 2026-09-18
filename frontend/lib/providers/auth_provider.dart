@@ -12,11 +12,9 @@ import '../repositories/auth_repository.dart';
 import '../repositories/django/django_auth_repository.dart';
 import '../repositories/django/django_backend.dart';
 import '../repositories/django/django_driver_repository.dart';
-import '../repositories/django/django_navigation_repository.dart';
 import '../repositories/django/django_passenger_repository.dart';
 import '../repositories/driver_report_repository.dart';
 import '../repositories/driver_repository.dart';
-import '../repositories/navigation_repository.dart';
 import '../repositories/passenger_repository.dart';
 import '../repositories/profile_repository.dart';
 import '../repositories/service_repository.dart';
@@ -52,10 +50,6 @@ final passengerRepositoryProvider = Provider<PassengerRepository>(
 
 final reportRepositoryProvider = Provider<DriverReportRepository>(
   (ref) => DjangoDriverReportRepository(ref.watch(djangoBackendProvider)),
-);
-
-final navigationRepositoryProvider = Provider<NavigationRepository>(
-  (ref) => DjangoNavigationRepository(ref.watch(djangoBackendProvider)),
 );
 
 final locationServiceProvider = Provider<LocationService>((ref) {
