@@ -81,7 +81,7 @@ class DriverPassengersView(APIView):
         partition = (
             {"service_id": str(driver.service_id), "direction": driver.direction} if driver.is_on_shift else None
         )
-        context = {"viewer_driver_id": driver.id}
+        context = {"viewer_driver_id": driver.id, "viewer_in_area": getattr(driver, "viewer_in_area", False)}
         return Response(
             {
                 "results": DriverViewRequestSerializer(requests, many=True, context=context).data,

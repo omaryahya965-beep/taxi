@@ -19,15 +19,23 @@ enum PassengerOfferBanner {
   /// Nobody holds an offer for this passenger yet (dispatch has not reached
   /// them, or no eligible driver exists right now).
   searching,
+
+  /// This driver once held (and lost, via timeout or decline) an offer for
+  /// this passenger, and may manually claim it via the same "أنا جاي"
+  /// action, even though the automatic offer now sits with someone else (or
+  /// with nobody). See docs/DISPATCH.md "Manual claim".
+  canManualClaim,
 }
 
 PassengerOfferBanner resolvePassengerOfferBanner({
   required bool isAcknowledged,
   required bool isOfferedToMe,
   required bool hasPendingOffer,
+  bool previouslyOfferedToMe = false,
 }) {
   if (isAcknowledged) return PassengerOfferBanner.none;
   if (isOfferedToMe) return PassengerOfferBanner.offeredToMe;
+  if (previouslyOfferedToMe) return PassengerOfferBanner.canManualClaim;
   if (hasPendingOffer) return PassengerOfferBanner.offeredElsewhere;
   return PassengerOfferBanner.searching;
 }

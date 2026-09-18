@@ -32,7 +32,7 @@ from realtime.publisher import EventType, Topic, publish_event
 from services.geometry import service_area_polygon
 
 from .candidates import offered_driver_ids, rank_candidates
-from .models import DriverOffer, OfferStatus
+from .models import DriverOffer, OfferStatus, RankingSource
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +51,10 @@ def _notify_driver(offer: DriverOffer, event_type: str, request, *, reason=None,
 
     data = dict(offer.as_event_payload())
     if with_request:
-        data["request"] = DriverViewRequestSerializer(request, context={"viewer_driver_id": offer.driver_id}).data
+        # This driver holds the active offer: they see the passenger's exact
+        # point regardless of the general in-area visibility rule.
+        context = {"viewer_driver_id": offer.driver_id, "viewer_in_area": True}
+        data["request"] = DriverViewRequestSerializer(request, context=context).data
     publish_event(
         user_group(offer.driver.user_id),
         topic=Topic.PASSENGERS,
@@ -285,6 +288,85 @@ def pending_offer_for(request, driver) -> DriverOffer | None:
         .filter(request=request, driver=driver, status=OfferStatus.PENDING, expires_at__gt=timezone.now())
         .first()
     )
+
+
+# --- manual claim (a previous offer holder bypasses the current ranking) -----
+
+
+def driver_had_offer(request, driver) -> bool:
+    """True if ``driver`` has ever held any offer (pending or resolved) for
+    ``request`` -- the precondition for a manual claim. A driver who was
+    never in the ranked order for this passenger may not use this path no
+    matter how eligible they currently are.
+    """
+    return DriverOffer.objects.filter(request=request, driver=driver).exists()
+
+
+def eligible_for_manual_claim(driver, request) -> bool:
+    """Same physical/operational eligibility automatic dispatch requires
+    (``_driver_still_eligible``), plus the "not already busy" check
+    ``candidates.eligible_drivers`` applies at shortlist time -- a manual
+    claim must never let a driver take on two passengers at once.
+    """
+    if not _driver_still_eligible(driver, request):
+        return False
+    from passengers.models import RequestStatus as _RequestStatus
+
+    busy = (
+        driver.acknowledged_requests.filter(status=_RequestStatus.ACKNOWLEDGED, expires_at__gt=timezone.now())
+        .exclude(pk=request.pk)
+        .exists()
+    )
+    return not busy
+
+
+def claim_manually(driver, request) -> DriverOffer:
+    """Atomically hand ``request`` to ``driver`` outside the current ranked
+    order, because ``driver`` previously held (and lost, via timeout or
+    decline) an offer for it.
+
+    Must be called with ``request`` already locked by the caller
+    (``select_for_update()``) and its status already confirmed WAITING, plus
+    ``driver_had_offer`` / ``eligible_for_manual_claim`` already checked --
+    this only settles the offer bookkeeping; the caller
+    (``passengers.lifecycle.acknowledge_request``) performs the actual
+    WAITING -> ACKNOWLEDGED transition in the same transaction, so the two
+    halves commit or roll back together.
+    """
+    other = (
+        DriverOffer.objects.select_for_update()
+        .select_related("driver")
+        .filter(request=request, status=OfferStatus.PENDING)
+        .exclude(driver=driver)
+        .first()
+    )
+    if other is not None:
+        _resolve(other, OfferStatus.CANCELLED, "manual_claim_override")
+        _notify_driver(
+            other, EventType.PASSENGER_OFFER_REVOKED, request, reason="manual_claim_override", with_request=False
+        )
+    # Supersede this driver's own pending offer if it is somehow still live
+    # (e.g. declining and manually claiming in the same instant) -- the row
+    # created below is the authoritative record of this acceptance.
+    DriverOffer.objects.filter(request=request, driver=driver, status=OfferStatus.PENDING).update(
+        status=OfferStatus.CANCELLED, responded_at=timezone.now(), resolution_reason="manual_claim"
+    )
+    now = timezone.now()
+    offer = DriverOffer.objects.create(
+        request=request,
+        driver=driver,
+        rank=0,
+        eta_seconds=None,
+        distance_m=None,
+        ranking_source=RankingSource.STRAIGHT_LINE,
+        status=OfferStatus.ACCEPTED,
+        offered_at=now,
+        expires_at=now,
+        responded_at=now,
+        resolution_reason="manual_claim",
+    )
+    Driver.objects.filter(pk=driver.id).update(last_assigned_at=now)
+    return offer
 
 
 def mark_accepted(offer: DriverOffer):

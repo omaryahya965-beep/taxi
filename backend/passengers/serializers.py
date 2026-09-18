@@ -15,6 +15,7 @@ class DriverViewRequestSerializer(serializers.ModelSerializer):
     latitude = serializers.SerializerMethodField()
     longitude = serializers.SerializerMethodField()
     has_pending_offer = serializers.SerializerMethodField()
+    previously_offered_to_me = serializers.SerializerMethodField()
 
     class Meta:
         model = PassengerRequest
@@ -33,7 +34,31 @@ class DriverViewRequestSerializer(serializers.ModelSerializer):
             "created_at",
             "updated_at",
             "has_pending_offer",
+            "previously_offered_to_me",
         )
+
+    def get_previously_offered_to_me(self, obj):
+        """True when this viewer once held (and lost, via timeout or decline)
+        an offer for this still-WAITING request -- the precondition for a
+        manual claim via the same "أنا جاي" action, bypassing whoever
+        currently holds the automatic offer (see
+        ``dispatch.service.claim_manually``). Always False once acknowledged
+        (nothing left to claim) and False for the current holder (that is a
+        normal accept, not a manual claim).
+        """
+        if obj.status != "waiting":
+            return False
+        viewer_driver_id = self.context.get("viewer_driver_id")
+        if viewer_driver_id is None:
+            return False
+        if bool(getattr(obj, "viewer_is_holder", False)):
+            return False
+        annotated = getattr(obj, "viewer_had_offer", None)
+        if annotated is not None:
+            return bool(annotated)
+        from dispatch.models import DriverOffer
+
+        return DriverOffer.objects.filter(request=obj, driver_id=viewer_driver_id).exists()
 
     def get_has_pending_offer(self, obj):
         """Whether *some* driver currently holds a live offer for this request.
@@ -57,35 +82,38 @@ class DriverViewRequestSerializer(serializers.ModelSerializer):
         ).exists()
 
     def _location_visible(self, obj) -> bool:
-        """Only the driver currently holding this passenger's active offer
-        (or, once acknowledged, the driver who accepted them) may see their
-        exact point. Every other driver in the partition sees the request
-        exists (id, status, has_pending_offer) but never where it is.
+        """Marker visibility vs. acting on it are two different questions.
 
-        Fails closed: a caller must explicitly pass ``viewer_driver_id`` in
-        the serializer context to see any location at all. This is what makes
-        the partition-wide realtime broadcast (which cannot be customised per
-        recipient) safe to send as-is -- it simply carries no context, so
-        nobody's exact point rides along on it.
+        WAITING: any driver eligible to operate in this partition -- same
+        service/direction, on shift, physically inside the service area --
+        may see exactly where the passenger is; only the driver holding the
+        active offer may act on it (enforced entirely server-side in
+        dispatch/passengers.lifecycle, unaffected by what a marker shows).
+        The offer holder always sees their own held passenger too, regardless
+        of momentary GPS drift, so a card never blanks out from under them.
+
+        ACKNOWLEDGED / PICKED_UP: once one driver has claimed a passenger,
+        they stop being a generic waiting passenger for anyone else -- only
+        the accepting driver still sees their point.
+
+        Fails closed: a caller must explicitly pass ``viewer_driver_id`` (and,
+        for a WAITING row, ``viewer_in_area`` or the ``viewer_is_holder``
+        annotation) in the serializer context to see any location at all.
+        This is what makes the partition-wide realtime broadcast (which
+        cannot be customised per recipient) safe to send as-is -- it simply
+        carries no context, so nobody's exact point rides along on it; the
+        real broadcast to eligible drivers goes out as individual targeted
+        events instead (see passengers.lifecycle).
         """
         viewer_driver_id = self.context.get("viewer_driver_id")
         if viewer_driver_id is None:
             return False
         if obj.status in ("acknowledged", "picked_up"):
-            # The picking-up driver already has this passenger in the car; no
-            # new information is disclosed by echoing it back in their own
-            # action response (the partition-wide removal event that follows
-            # a pickup carries no location field at all, for everyone else).
             return str(obj.acknowledged_by_id) == str(viewer_driver_id)
         if obj.status == "waiting":
-            annotated = getattr(obj, "viewer_is_holder", None)
-            if annotated is not None:
-                return bool(annotated)
-            from dispatch.models import DriverOffer, OfferStatus
-
-            return DriverOffer.objects.filter(
-                request=obj, driver_id=viewer_driver_id, status=OfferStatus.PENDING, expires_at__gt=timezone.now()
-            ).exists()
+            if bool(getattr(obj, "viewer_is_holder", False)):
+                return True
+            return bool(self.context.get("viewer_in_area", False))
         return False
 
     def get_latitude(self, obj):

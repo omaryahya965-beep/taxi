@@ -10,7 +10,7 @@ Flutter ──REST──▶ Django REST Framework ──▶ PostgreSQL + PostGIS
               Celery beat / run_scheduler (expiry, stale drivers, retention)
 ```
 
-Architecture overview, performance and deployment notes: [docs/architecture.md](../docs/architecture.md).
+Architecture overview, performance and deployment notes: [docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md).
 
 ## Layout
 

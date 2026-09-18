@@ -27,7 +27,7 @@ Flutter app (Android / Web / iOS)
   partition, status transitions, atomic claims.
 * Realtime = one REST **snapshot** + WebSocket **deltas**, scoped to service + direction.
 
-Details: [docs/architecture.md](docs/architecture.md) · backend reference (API, WebSocket
+Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · backend reference (API, WebSocket
 protocol, data model, route tooling): [backend/README.md](backend/README.md).
 
 ## Repository layout
@@ -152,7 +152,7 @@ from the server (cached by `Service.version`); no coordinates are hardcoded in F
 
 ## Production notes
 
-See [docs/architecture.md § Deployment](docs/architecture.md#deployment). In short: `DJANGO_DEBUG=false`,
+See [docs/ARCHITECTURE.md § Deployment](docs/ARCHITECTURE.md#deployment). In short: `DJANGO_DEBUG=false`,
 a real `DJANGO_SECRET_KEY`, explicit `DJANGO_ALLOWED_HOSTS` / `CORS_ALLOWED_ORIGINS` /
 `CSRF_TRUSTED_ORIGINS`, managed PostgreSQL with PostGIS, managed Redis, TLS in front of Daphne,
 Celery worker + beat instead of `run_scheduler`, and a self-hosted OSRM for route builds.

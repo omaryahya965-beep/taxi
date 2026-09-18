@@ -31,10 +31,13 @@ class MyOfferView(APIView):
         )
         if offer is None:
             return Response({"offer": None, "request": None})
+        # This driver holds the offer: they see the passenger's exact point
+        # regardless of the general in-area visibility rule.
+        context = {"viewer_driver_id": driver.id, "viewer_in_area": True}
         return Response(
             {
                 "offer": DriverOfferSerializer(offer).data,
-                "request": DriverViewRequestSerializer(offer.request, context={"viewer_driver_id": driver.id}).data,
+                "request": DriverViewRequestSerializer(offer.request, context=context).data,
             }
         )
 

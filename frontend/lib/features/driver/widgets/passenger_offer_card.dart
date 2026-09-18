@@ -90,19 +90,25 @@ class _PassengerOfferCardState extends State<PassengerOfferCard> {
               ],
             ),
             const SizedBox(height: AppDesignTokens.space6),
-            Row(
+            // Wrap, not Row: a long ETA plus a long distance ("حوالي 15 دقيقة"
+            // + "12.5 كم") overflows a fixed Row on a narrow phone width, and
+            // that RenderFlex overflow is what cascades into the secondary
+            // RenderBox / hit-test assertions. Wrapping reflows instead.
+            Wrap(
+              spacing: AppDesignTokens.space16,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                if (eta != null) ...[
-                  const Icon(Icons.schedule_rounded, size: 16, color: Colors.black54),
-                  const SizedBox(width: 4),
-                  Text(NavigationFormat.eta(eta.toDouble()), style: const TextStyle(fontSize: 15)),
-                  const SizedBox(width: AppDesignTokens.space16),
-                ],
-                if (distance != null) ...[
-                  const Icon(Icons.straighten_rounded, size: 16, color: Colors.black54),
-                  const SizedBox(width: 4),
-                  Text(NavigationFormat.distance(distance.toDouble()), style: const TextStyle(fontSize: 15)),
-                ],
+                if (eta != null)
+                  _OfferMetric(
+                    icon: Icons.schedule_rounded,
+                    label: NavigationFormat.eta(eta.toDouble()),
+                  ),
+                if (distance != null)
+                  _OfferMetric(
+                    icon: Icons.straighten_rounded,
+                    label: NavigationFormat.distance(distance.toDouble()),
+                  ),
               ],
             ),
             const SizedBox(height: AppDesignTokens.space16),
@@ -117,16 +123,52 @@ class _PassengerOfferCardState extends State<PassengerOfferCard> {
                   ),
                 ),
                 const SizedBox(width: AppDesignTokens.space8),
-                OutlinedButton(
-                  key: const ValueKey('offer-decline'),
-                  onPressed: widget.busy ? null : () => unawaited(widget.onDecline()),
-                  child: const Text('تخطي'),
+                Expanded(
+                  child: OutlinedButton(
+                    key: const ValueKey('offer-decline'),
+                    // The app-wide OutlinedButton theme sets
+                    // `minimumSize: Size.fromHeight(...)`, i.e. width:
+                    // double.infinity, meant for buttons that already sit in
+                    // a width-bounding parent (a full-width SizedBox). As a
+                    // bare Row child (no Expanded) that reached the render
+                    // tree as literally infinite width and crashed layout.
+                    // Expanded now gives this a tight width, but the
+                    // minimumSize is pinned to 0 width here too so this
+                    // button can never re-acquire an infinite intrinsic size
+                    // if the surrounding layout changes later.
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: Size(0, AppDesignTokens.secondaryButtonHeight),
+                    ),
+                    onPressed: widget.busy ? null : () => unawaited(widget.onDecline()),
+                    child: const Text('تخطي'),
+                  ),
                 ),
               ],
             ),
           ],
         ),
       ),
+    );
+  }
+}
+
+/// One ETA/distance metric. Sized to its own content so it can reflow inside
+/// a [Wrap] rather than forcing a fixed-width row that overflows.
+class _OfferMetric extends StatelessWidget {
+  const _OfferMetric({required this.icon, required this.label});
+
+  final IconData icon;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 16, color: Colors.black54),
+        const SizedBox(width: 4),
+        Text(label, style: const TextStyle(fontSize: 15)),
+      ],
     );
   }
 }

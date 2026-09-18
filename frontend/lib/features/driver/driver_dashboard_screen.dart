@@ -65,6 +65,7 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
       isAcknowledged: isAcknowledged,
       isOfferedToMe: isOfferedToMe,
       hasPendingOffer: r.hasPendingOffer,
+      previouslyOfferedToMe: r.previouslyOfferedToMe,
     );
 
     // A sheet is only ever opened from a marker tap, and a marker is only
@@ -234,7 +235,31 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                       ],
                     ),
                   ),
-                if (offerBanner == PassengerOfferBanner.offeredToMe)
+                if (offerBanner == PassengerOfferBanner.canManualClaim)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: AppDesignTokens.space8),
+                    child: Container(
+                      padding: const EdgeInsets.all(AppDesignTokens.space12),
+                      decoration: BoxDecoration(
+                        color: AppDesignTokens.surfaceMuted,
+                        borderRadius: AppDesignTokens.br12,
+                      ),
+                      child: const Row(
+                        children: [
+                          Icon(Icons.replay_circle_filled_rounded, size: 18, color: AppDesignTokens.textSecondary),
+                          SizedBox(width: AppDesignTokens.space8),
+                          Expanded(
+                            child: Text(
+                              'انتهت فرصتك السابقة، لكن يمكنك استلام هذا الراكب الآن',
+                              style: TextStyle(fontSize: 14, color: AppDesignTokens.textSecondary),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                if (offerBanner == PassengerOfferBanner.offeredToMe ||
+                    offerBanner == PassengerOfferBanner.canManualClaim)
                   SizedBox(
                     height: AppDesignTokens.primaryCtaHeight,
                     child: ElevatedButton.icon(

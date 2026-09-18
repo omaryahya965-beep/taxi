@@ -15,6 +15,7 @@ class PassengerRequest {
     this.pickedUpAt,
     this.routeProgress,
     this.hasPendingOffer = false,
+    this.previouslyOfferedToMe = false,
     required this.createdAt,
     required this.updatedAt,
   });
@@ -43,6 +44,14 @@ class PassengerRequest {
   /// who does not hold it can tell "someone else has this right now" apart
   /// from "nobody has this yet".
   final bool hasPendingOffer;
+
+  /// True when this driver once held (and lost, via timeout or decline) an
+  /// offer for this still-waiting request -- the precondition for manually
+  /// claiming it via the same "أنا جاي" action, bypassing whoever currently
+  /// holds the automatic offer (see docs/DISPATCH.md "Manual claim"). Always
+  /// false once acknowledged, and false for the current offer holder (that
+  /// is a normal accept, not a manual claim).
+  final bool previouslyOfferedToMe;
   final DateTime createdAt;
   final DateTime updatedAt;
 
@@ -98,6 +107,7 @@ class PassengerRequest {
       pickedUpAt: DateTime.tryParse(json['picked_up_at'] as String? ?? ''),
       routeProgress: (json['route_progress'] as num?)?.toDouble(),
       hasPendingOffer: json['has_pending_offer'] as bool? ?? false,
+      previouslyOfferedToMe: json['previously_offered_to_me'] as bool? ?? false,
       createdAt: DateTime.tryParse(json['created_at'] as String? ?? '') ??
           DateTime.now(),
       updatedAt: DateTime.tryParse(json['updated_at'] as String? ?? '') ??
@@ -119,6 +129,7 @@ class PassengerRequest {
         'picked_up_at': pickedUpAt?.toIso8601String(),
         'route_progress': routeProgress,
         'has_pending_offer': hasPendingOffer,
+        'previously_offered_to_me': previouslyOfferedToMe,
         'created_at': createdAt.toIso8601String(),
         'updated_at': updatedAt.toIso8601String(),
       };
@@ -132,6 +143,7 @@ class PassengerRequest {
     DateTime? pickedUpAt,
     double? routeProgress,
     bool? hasPendingOffer,
+    bool? previouslyOfferedToMe,
     double? latitude,
     double? longitude,
   }) {
@@ -149,6 +161,7 @@ class PassengerRequest {
       pickedUpAt: pickedUpAt ?? this.pickedUpAt,
       routeProgress: routeProgress ?? this.routeProgress,
       hasPendingOffer: hasPendingOffer ?? this.hasPendingOffer,
+      previouslyOfferedToMe: previouslyOfferedToMe ?? this.previouslyOfferedToMe,
       createdAt: createdAt,
       updatedAt: DateTime.now(),
     );

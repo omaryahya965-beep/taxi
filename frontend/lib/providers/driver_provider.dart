@@ -4,12 +4,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/constants/app_strings.dart';
 import '../core/errors/app_exception.dart';
+import '../core/utils/dev_log.dart';
 import '../core/utils/gps_write_gate.dart';
 import '../core/utils/navigation_geo.dart';
 import '../core/utils/validators.dart';
 import '../models/driver_offer.dart';
 import '../models/enums.dart';
 import '../models/profile.dart';
+import '../services/dev/dev_location_override.dart';
 import '../services/location_service.dart';
 import 'auth_provider.dart';
 import 'service_provider.dart';
@@ -143,6 +145,8 @@ class DriverController extends Notifier<DriverSession> {
       );
       return;
     }
+    // [DEV-GPS] identity + which location source this session resolved to.
+    logDevLocationOverrideStatus(driverEmail: user.email);
     try {
       final driver = await ref.read(driverRepositoryProvider).getByUserAndService(
             userId: user.id,
@@ -178,6 +182,13 @@ class DriverController extends Notifier<DriverSession> {
     _offerSub = ref.read(driverRepositoryProvider).watchOffer().listen(
       (offer) {
         state = offer == null ? state.copyWith(clearOffer: true) : state.copyWith(offer: offer);
+        // [DEV-OFFER] why the card does or does not show, remove with the
+        // dev location override.
+        devLog('[DEV-OFFER] session.offer=${state.offer?.id} '
+            'isLive=${state.offer?.isLive} '
+            'offeredRequest=${state.offeredRequest?.id} '
+            'waitingIds=${state.waiting.map((r) => r.id).toList()} '
+            '=> hasLiveOffer=${state.hasLiveOffer}');
       },
       // An offer stream problem must never take the dashboard down: without a
       // card the driver simply sees no passenger to accept.
@@ -353,8 +364,10 @@ class DriverController extends Notifier<DriverSession> {
 
   Future<void> _ensureGpsWatch() async {
     if (_gpsSub != null) return;
-    _gpsSub = ref
-        .read(locationServiceProvider)
+    final location = ref.read(locationServiceProvider);
+    // [DEV-GPS] diagnostics, remove with the dev location override.
+    devLog('[DEV-GPS] watch source = ${location.runtimeType}');
+    _gpsSub = location
         .watch(
           intervalSeconds: MapConstants.locationIntervalSeconds,
           distanceFilter: MapConstants.locationDistanceFilterMeters,
@@ -364,6 +377,8 @@ class DriverController extends Notifier<DriverSession> {
         final heading = _headingFor(point);
         _lastPoint = point;
         state = state.copyWith(liveGps: point, heading: heading);
+        // [DEV-GPS] what the self-marker will draw at.
+        devLog('[DEV-GPS] watch emitted -> ${point.latitude}, ${point.longitude}');
         if (state.tracking) {
           unawaited(_maybeWrite(point, heartbeat: false));
         }
@@ -444,6 +459,8 @@ class DriverController extends Notifier<DriverSession> {
     }
     _writing = true;
     _gate.markWritten(latitude: point.latitude, longitude: point.longitude, now: now);
+    // [DEV-GPS] exact coordinates leaving for POST /api/v1/driver/location/.
+    devLog('[DEV-GPS] POST /driver/location/ -> ${point.latitude}, ${point.longitude}');
     try {
       final seats = driver.availableSeats.clamp(0, 20);
       final updated = await ref.read(driverRepositoryProvider).updateLocation(

@@ -98,10 +98,18 @@ async def test_passenger_event_lifecycle_reaches_driver_in_partition():
     assert added["type"] == "passenger_added"
     assert added["topic"] == "passengers"
     assert added["data"]["id"] == str(req.id)
-    # The partition-wide broadcast never carries an exact point -- only the
-    # driver actually holding the offer sees it, over their own targeted event.
+    # The shared partition broadcast never carries an exact point.
     assert added["data"]["latitude"] is None
     assert "passenger_id" not in added["data"]
+
+    # This driver is eligible (on shift, same partition, inside the service
+    # area) and so also receives a second, individually-targeted copy of the
+    # same event carrying the real point -- every eligible driver sees a
+    # WAITING passenger's marker, not only whoever ends up offered them.
+    enriched = await next_event(comm)
+    assert enriched["type"] == "passenger_added"
+    assert enriched["data"]["id"] == str(req.id)
+    assert enriched["data"]["latitude"] == pytest.approx(TIRA[0])
 
     offered = await next_event(comm, include_dispatch=True)
     assert offered["type"] == "passenger_offer"
@@ -126,6 +134,8 @@ async def test_cancel_is_broadcast_by_server_not_by_client():
 
     req, _ = await db(lifecycle.wait_here, guest, service_id=service.id, direction="a_to_b", latitude=TIRA[0], longitude=TIRA[1])
     assert (await next_event(comm))["type"] == "passenger_added"
+    # Eligible-driver enrichment duplicate for the same wait_here call.
+    assert (await next_event(comm))["type"] == "passenger_added"
     await db(lifecycle.cancel_request, guest, req.id)
     removed = await next_event(comm)
     assert removed["type"] == "passenger_removed"
@@ -149,7 +159,8 @@ async def test_expiry_job_broadcasts_removal():
     guest, _ = await create_guest()
     comm = await driver_socket(driver, service)
     req, _ = await db(lifecycle.wait_here, guest, service_id=service.id, direction="a_to_b", latitude=TIRA[0], longitude=TIRA[1])
-    await next_event(comm)
+    await next_event(comm)  # partition-wide passenger_added
+    await next_event(comm)  # eligible-driver enrichment duplicate
     await db(lambda: PassengerRequest.objects.filter(pk=req.id).update(expires_at=timezone.now() - timedelta(seconds=1)))
     assert await db(lifecycle.expire_due_requests) == 1
     removed = await next_event(comm)

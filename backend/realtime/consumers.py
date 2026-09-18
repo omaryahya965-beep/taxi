@@ -28,6 +28,7 @@ import asyncio
 import logging
 import time
 
+from autobahn.exception import Disconnected
 from channels.db import database_sync_to_async
 from channels.generic.websocket import AsyncJsonWebsocketConsumer
 from django.conf import settings
@@ -88,6 +89,23 @@ def _service_is_active(service_id):
 
 
 class RealtimeConsumer(AsyncJsonWebsocketConsumer):
+    async def send_json(self, content, close=False):
+        """Ignore sends to an already-closed socket.
+
+        A client that unsubscribes and immediately disconnects (closing a tab,
+        a hot restart, switching direction) can have its socket gone before
+        the reply is written. Daphne raises ``Disconnected`` from deep inside
+        the send path, which otherwise escapes ``dispatch`` and tears the
+        consumer down with an unhandled-exception traceback. There is nothing
+        to deliver to a socket that has gone away, so this is genuinely
+        nothing to report -- but it must not look like a server fault, and it
+        must not abort the rest of the handler.
+        """
+        try:
+            await super().send_json(content, close)
+        except Disconnected:
+            logger.debug("dropped %s for a closed socket", content.get("type"))
+
     async def connect(self):
         self.role = None
         self.principal_id = None

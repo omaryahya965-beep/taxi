@@ -39,7 +39,12 @@ def holder_of(request_id):
     return offer.driver if offer else None
 
 
-def test_non_holder_sees_no_coordinates_in_the_snapshot(service, driver_user, driver_user_b):
+def test_non_holder_sees_the_marker_but_cannot_acknowledge(service, driver_user, driver_user_b):
+    """Product decision: every eligible in-area driver sees a WAITING
+    passenger's exact marker -- only the offer holder may act on it. See
+    tests/test_passenger_visibility.py for the full visibility-vs-exclusivity
+    matrix; this keeps one direct check alongside the rest of this file.
+    """
     near = place(driver_user, service, *NEAR)
     far_client = place(driver_user_b, service, *FAR)
     passenger, _ = new_guest_client()
@@ -52,10 +57,13 @@ def test_non_holder_sees_no_coordinates_in_the_snapshot(service, driver_user, dr
     body = other_client.get("/api/v1/driver/passengers/").json()
     (row,) = [r for r in body["results"] if r["id"] == request_id]
 
-    assert row["latitude"] is None
-    assert row["longitude"] is None
-    # The passenger still exists operationally for demand awareness.
+    assert row["latitude"] == pytest.approx(TIRA[0])
+    assert row["longitude"] == pytest.approx(TIRA[1])
     assert row["has_pending_offer"] is True
+
+    response = other_client.post(f"/api/v1/driver/passengers/{request_id}/acknowledge/")
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "not_offered"
 
 
 def test_holder_sees_full_coordinates_in_the_snapshot(service, driver_user, driver_user_b):
@@ -98,7 +106,10 @@ def test_acknowledge_response_reveals_location_only_to_the_accepting_driver(serv
     assert response.json()["latitude"] == pytest.approx(TIRA[0])
 
 
-def test_after_acknowledge_other_drivers_still_see_no_coordinates(service, driver_user, driver_user_b):
+def test_after_acknowledge_other_drivers_stop_seeing_it_at_all(service, driver_user, driver_user_b):
+    """Once claimed, a passenger belongs only to the accepting driver: other
+    drivers don't just lose the location, the row disappears from their
+    snapshot entirely (see tests/test_passenger_visibility.py)."""
     place(driver_user, service, *NEAR)
     other_client = place(driver_user_b, service, *FAR)
     passenger, _ = new_guest_client()
@@ -106,11 +117,9 @@ def test_after_acknowledge_other_drivers_still_see_no_coordinates(service, drive
     driver_client(driver_user).post(f"/api/v1/driver/passengers/{request_id}/acknowledge/")
 
     body = other_client.get("/api/v1/driver/passengers/").json()
-    (row,) = [r for r in body["results"] if r["id"] == request_id]
+    ids = {r["id"] for r in body["results"]}
 
-    assert row["status"] == "acknowledged"
-    assert row["latitude"] is None
-    assert row["longitude"] is None
+    assert request_id not in ids
 
 
 def test_passenger_always_sees_their_own_exact_location(service, driver_user):

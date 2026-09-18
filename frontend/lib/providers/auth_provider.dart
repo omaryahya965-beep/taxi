@@ -20,6 +20,7 @@ import '../repositories/navigation_repository.dart';
 import '../repositories/passenger_repository.dart';
 import '../repositories/profile_repository.dart';
 import '../repositories/service_repository.dart';
+import '../services/dev/dev_location_override.dart';
 import '../services/location_service.dart';
 
 final appConfigProvider = Provider<AppConfig>((ref) => AppConfig.fromEnv());
@@ -58,6 +59,15 @@ final navigationRepositoryProvider = Provider<NavigationRepository>(
 );
 
 final locationServiceProvider = Provider<LocationService>((ref) {
+  // DEV/TEST ONLY, see dev_location_override.dart. Decided by a compile-time
+  // dart-define, so it is settled before the first frame -- it cannot depend
+  // on whether auth has loaded yet, and needs no provider rebuild to take
+  // effect. kDebugMode makes it inert in any release build.
+  final devPoint = devFixedDriverLocation;
+  if (devPoint != null) {
+    logDevLocationOverrideStatus();
+    return DevOverrideLocationService(devPoint);
+  }
   return LocationService();
 });
 

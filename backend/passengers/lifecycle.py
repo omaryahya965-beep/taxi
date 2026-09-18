@@ -19,9 +19,9 @@ from common.choices import validate_direction
 from common.exceptions import ApiError, Errors
 from common.geo import make_point
 from dispatch import service as dispatch_service
-from drivers.models import DriverStatus
+from drivers.models import Driver, DriverStatus
 from drivers.shift import get_driver, publish_driver_updated
-from realtime.groups import guest_group, passengers_group
+from realtime.groups import guest_group, passengers_group, user_group
 from realtime.publisher import EventType, Topic, publish_event
 from services.geometry import covers_point, service_area_polygon
 from services.models import Service
@@ -50,6 +50,46 @@ def _publish(req: PassengerRequest, event_type: str, *, reason: str | None = Non
         owner_data = OwnerRequestSerializer(req).data
     publish_event(passengers_group(req.service_id, req.direction), topic=Topic.PASSENGERS, data=driver_data, **common)
     publish_event(guest_group(req.passenger_id), topic=Topic.MY_REQUESTS, data=owner_data, **common)
+    if event_type not in _REMOVAL_EVENTS and req.status == RequestStatus.WAITING:
+        _broadcast_waiting_location(req, event_type, reason)
+
+
+def _eligible_viewer_drivers(req: PassengerRequest):
+    """Drivers who may see exactly where a WAITING passenger is: on shift,
+    same service/direction, physically inside the service area. This mirrors
+    the area/partition half of dispatch.candidates.eligible_drivers, but
+    deliberately not the offer-specific parts (seats, freshness, busy) --
+    this is about who may *see* the marker, never about who may act on it.
+    """
+    polygon = service_area_polygon(req.service)
+    qs = Driver.objects.on_shift().filter(service_id=req.service_id, direction=req.direction)
+    if polygon is not None:
+        qs = qs.filter(location__coveredby=polygon)
+    return qs.only("id", "user_id")
+
+
+def _broadcast_waiting_location(req: PassengerRequest, event_type: str, reason: str | None):
+    """Send the exact point individually to every currently-eligible driver.
+
+    The shared partition group cannot vary its payload per member, so it is
+    always sent without a location (see ``_publish`` above and
+    ``DriverViewRequestSerializer._location_visible``); this is the actual
+    delivery mechanism for "every eligible driver sees the marker". Eligible
+    drivers who are *not* the offer holder still get the real point here --
+    only ``acknowledge_request`` decides who may act on it, unaffected by
+    what any driver's map shows.
+    """
+    for driver in _eligible_viewer_drivers(req):
+        context = {"viewer_driver_id": driver.id, "viewer_in_area": True}
+        publish_event(
+            user_group(driver.user_id),
+            topic=Topic.PASSENGERS,
+            event_type=event_type,
+            service_id=req.service_id,
+            direction=req.direction,
+            data=DriverViewRequestSerializer(req, context=context).data,
+            reason=reason,
+        )
 
 
 def _expire_locked(req: PassengerRequest, now=None):
@@ -206,6 +246,15 @@ def current_request(guest: GuestPassenger, *, service_id, direction=None) -> Pas
 # --- driver actions -----------------------------------------------------------
 
 
+def _move_to_acknowledged(req: PassengerRequest, driver, now) -> None:
+    service = Service.objects.only("ack_ttl_min").get(pk=req.service_id)
+    req.status = RequestStatus.ACKNOWLEDGED
+    req.acknowledged_by = driver
+    req.acknowledged_at = now
+    req.expires_at = max(req.expires_at, now + timedelta(minutes=service.ack_ttl_min))
+    req.save(update_fields=["status", "acknowledged_by", "acknowledged_at", "expires_at", "updated_at"])
+
+
 def acknowledge_request(user, request_id) -> PassengerRequest:
     """Atomic claim: exactly one driver can move a request WAITING → ACKNOWLEDGED."""
     outcome = None
@@ -237,20 +286,34 @@ def acknowledge_request(user, request_id) -> PassengerRequest:
             # one driver at a time, so a second driver racing the same passenger
             # is refused here, not merely hidden in the app.
             offer = dispatch_service.pending_offer_for(req, driver)
-            if offer is None:
-                outcome = "not_offered"
-            else:
-                service = Service.objects.only("ack_ttl_min").get(pk=req.service_id)
-                req.status = RequestStatus.ACKNOWLEDGED
-                req.acknowledged_by = driver
-                req.acknowledged_at = now
-                req.expires_at = max(req.expires_at, now + timedelta(minutes=service.ack_ttl_min))
-                req.save(update_fields=["status", "acknowledged_by", "acknowledged_at", "expires_at", "updated_at"])
+            if offer is not None:
+                _move_to_acknowledged(req, driver, now)
                 dispatch_service.mark_accepted(offer)
+                _publish(req, EventType.PASSENGER_ACKNOWLEDGED)
+                return req
+            # No live offer for this driver right now -- but a driver who
+            # previously held (and lost, via timeout or decline) an offer for
+            # this exact request may still manually claim it, bypassing the
+            # current automatic ranking, as long as they are still eligible
+            # and nobody else has already been acknowledged. This is the same
+            # "أنا جاي" action; the server decides which path applies.
+            if not dispatch_service.driver_had_offer(req, driver):
+                # Same rejection as "no live offer" -- a driver with zero
+                # history for this request was never a candidate for manual
+                # claim either, so the existing not_offered contract (already
+                # relied on by Flutter and by test_dispatch.py) is unchanged.
+                outcome = "not_offered"
+            elif not dispatch_service.eligible_for_manual_claim(driver, req):
+                outcome = "not_eligible_to_claim"
+            else:
+                dispatch_service.claim_manually(driver, req)
+                _move_to_acknowledged(req, driver, now)
                 _publish(req, EventType.PASSENGER_ACKNOWLEDGED)
                 return req
     if outcome == "not_offered":
         raise Errors.not_offered()
+    if outcome == "not_eligible_to_claim":
+        raise Errors.not_eligible_to_claim()
     if outcome == "taken":
         raise Errors.already_acknowledged()
     if outcome == "expired":
@@ -292,7 +355,14 @@ def pickup_request(user, request_id) -> PassengerRequest:
 
 
 def driver_snapshot(user, *, bbox=None):
-    """Authoritative active requests for the driver's own partition (server-derived)."""
+    """Authoritative active requests for the driver's own partition (server-derived).
+
+    Returns ``(driver, requests)``; ``driver.viewer_in_area`` (set here) tells
+    the view whether this driver may see WAITING passengers' exact points at
+    all (see ``DriverViewRequestSerializer._location_visible``): visibility of
+    the *marker* follows the driver's own eligibility to operate here, while
+    only the active offer holder may ever act on one.
+    """
     driver = get_driver(user)
     if not driver.is_on_shift:
         return driver, []
@@ -303,12 +373,17 @@ def driver_snapshot(user, *, bbox=None):
     polygon = service_area_polygon(driver.service)
     if polygon is not None:
         qs = qs.filter(location__coveredby=polygon)
+    driver.viewer_in_area = polygon is None or (driver.location is not None and polygon.covers(driver.location))
     if bbox is not None:
         qs = qs.filter(location__intersects=bbox)
+    # Once claimed, a passenger belongs only to the driver who accepted them:
+    # they must not linger as generic "waiting passenger" noise for anyone
+    # else once someone has already claimed them.
+    qs = qs.filter(models.Q(status=RequestStatus.WAITING) | models.Q(acknowledged_by=driver))
     # One Exists() per row, not a query per row: whether *some* driver holds a
     # live offer for it (never which one -- see DriverViewRequestSerializer),
-    # and separately whether *this* driver is that holder (which gates
-    # whether their own exact pickup point may be revealed to them).
+    # and separately whether *this* driver is that holder (which grants them
+    # visibility of their own held passenger regardless of the area check).
     from dispatch.models import DriverOffer, OfferStatus
 
     qs = qs.annotate(
@@ -324,6 +399,11 @@ def driver_snapshot(user, *, bbox=None):
                 status=OfferStatus.PENDING,
                 expires_at__gt=timezone.now(),
             )
+        ),
+        # Any offer, any status: whether this driver has ever been in the
+        # ranked order for this request, the precondition for a manual claim.
+        viewer_had_offer=models.Exists(
+            DriverOffer.objects.filter(request=models.OuterRef("pk"), driver_id=driver.id)
         ),
     )
     return driver, list(qs.order_by("created_at")[:1000])

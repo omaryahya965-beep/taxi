@@ -69,6 +69,14 @@ class Errors:
         )
 
     @staticmethod
+    def not_eligible_to_claim():
+        return ApiError(
+            "not_eligible_to_claim",
+            "لم تعد مؤهلاً لاستلام هذا الراكب الآن",
+            status.HTTP_409_CONFLICT,
+        )
+
+    @staticmethod
     def request_not_found():
         return ApiError("request_not_found", "الطلب غير موجود أو انتهى", status.HTTP_404_NOT_FOUND)
 

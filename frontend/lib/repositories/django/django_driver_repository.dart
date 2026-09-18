@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import '../../core/constants/app_strings.dart';
+import '../../core/utils/dev_log.dart';
 import '../../core/errors/app_exception.dart';
 import '../../core/utils/validators.dart';
 import '../../models/driver_offer.dart';
@@ -194,6 +195,7 @@ class DjangoDriverRepository implements DriverRepository {
     _offerController = controller;
 
     void publish(DriverOffer? offer) {
+      devLog('[DEV-OFFER] publish -> ${offer == null ? "null (no card)" : "offer ${offer.id} for request ${offer.requestId}"}');
       _offer = offer;
       _offerExpiryTimer?.cancel();
       if (offer != null) {
@@ -206,10 +208,42 @@ class DjangoDriverRepository implements DriverRepository {
       if (!controller.isClosed) controller.add(offer);
     }
 
+    // The authoritative offer snapshot, re-read on demand. Offer events are
+    // not replayed after a disconnect, so this is the only way a driver whose
+    // socket dropped (tab backgrounded, hot restart, token refresh) can learn
+    // about an offer made while they were away.
+    Future<void> loadSnapshot() async {
+      try {
+        final body = await backend.drivers.currentOffer();
+        devLog('[DEV-OFFER] GET /driver/offer/ -> $body');
+        final offer = DriverOffer.tryFromJson(
+          (body['offer'] as Map?)?.cast<String, dynamic>(),
+          request: (body['request'] as Map?)?.cast<String, dynamic>(),
+        );
+        if (!controller.isClosed && (offer == null || offer.isLive)) publish(offer);
+      } catch (e) {
+        // A failed snapshot must not break the dashboard; events still arrive.
+        // [DEV-OFFER] but it must not fail *silently* while diagnosing either.
+        devLog('[DEV-OFFER] GET /driver/offer/ FAILED: $e');
+      }
+    }
+
     _offerMessages = backend.driverRealtime().messages.listen((message) {
+      // [DEV-OFFER] diagnostics, remove with the dev location override.
+      if (message.type.startsWith('passenger_offer') || message.type == 'subscribed') {
+        devLog('[DEV-OFFER] ws event=${message.type} data=${message.data}');
+      }
+      // Every (re)subscribe is the cue to re-read the authoritative offer,
+      // exactly as the passenger/driver snapshot sync does for its own topic.
+      if (message.type == 'subscribed') {
+        unawaited(loadSnapshot());
+        return;
+      }
       switch (message.type) {
         case 'passenger_offer':
           final offer = DriverOffer.tryFromJson(message.data);
+          devLog('[DEV-OFFER] parsed=${offer != null} isLive=${offer?.isLive} '
+              'requestId=${offer?.requestId} expiresAt=${offer?.expiresAt}');
           if (offer != null && offer.isLive) publish(offer);
         case 'passenger_offer_expired':
         case 'passenger_offer_revoked':
@@ -221,19 +255,9 @@ class DjangoDriverRepository implements DriverRepository {
       }
     });
 
-    // Authoritative snapshot: restores the card after a reconnect or restart.
-    unawaited(() async {
-      try {
-        final body = await backend.drivers.currentOffer();
-        final offer = DriverOffer.tryFromJson(
-          (body['offer'] as Map?)?.cast<String, dynamic>(),
-          request: (body['request'] as Map?)?.cast<String, dynamic>(),
-        );
-        if (!controller.isClosed && (offer == null || offer.isLive)) publish(offer);
-      } catch (_) {
-        // A failed snapshot must not break the dashboard; events still arrive.
-      }
-    }());
+    // Initial snapshot: restores the card after a restart, and covers an
+    // offer that already existed before this watch started.
+    unawaited(loadSnapshot());
 
     return controller.stream;
   }

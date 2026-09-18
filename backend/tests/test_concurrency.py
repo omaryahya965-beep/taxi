@@ -70,6 +70,12 @@ def test_drivers_racing_for_one_passenger_only_the_offered_one_wins(service):
     for offered_user in drivers:
         PassengerRequest.objects.filter(pk=req.pk).update(status="waiting", acknowledged_by=None, acknowledged_at=None)
         req.refresh_from_db()
+        # Clear all offer history between rounds: a driver who held (and lost)
+        # an earlier round's offer would otherwise be eligible to manually
+        # claim this round too (see tests/test_manual_claim.py), which is
+        # correct new behavior but would make this specific test's "only the
+        # currently forced driver may legitimately win" premise ambiguous.
+        DriverOffer.objects.filter(request=req).delete()
         offer = force_offer(req, offered_user)
 
         results = run_concurrently(lambda u: acknowledge_request(u, req.pk).acknowledged_by_id, [(u,) for u in drivers])

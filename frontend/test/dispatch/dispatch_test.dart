@@ -528,6 +528,54 @@ void main() {
         PassengerOfferBanner.searching,
       );
     });
+
+    test('a previous holder may manually claim even though someone else now holds the offer', () {
+      expect(
+        resolvePassengerOfferBanner(
+          isAcknowledged: false,
+          isOfferedToMe: false,
+          hasPendingOffer: true,
+          previouslyOfferedToMe: true,
+        ),
+        PassengerOfferBanner.canManualClaim,
+      );
+    });
+
+    test('a previous holder may manually claim even when nobody currently holds an offer', () {
+      expect(
+        resolvePassengerOfferBanner(
+          isAcknowledged: false,
+          isOfferedToMe: false,
+          hasPendingOffer: false,
+          previouslyOfferedToMe: true,
+        ),
+        PassengerOfferBanner.canManualClaim,
+      );
+    });
+
+    test('the current holder still sees the normal offer banner, not manual claim', () {
+      expect(
+        resolvePassengerOfferBanner(
+          isAcknowledged: false,
+          isOfferedToMe: true,
+          hasPendingOffer: true,
+          previouslyOfferedToMe: true,
+        ),
+        PassengerOfferBanner.offeredToMe,
+      );
+    });
+
+    test('acknowledged hides manual claim too', () {
+      expect(
+        resolvePassengerOfferBanner(
+          isAcknowledged: true,
+          isOfferedToMe: false,
+          hasPendingOffer: false,
+          previouslyOfferedToMe: true,
+        ),
+        PassengerOfferBanner.none,
+      );
+    });
   });
 
   group('PassengerRequest.hasPendingOffer', () {
@@ -539,6 +587,24 @@ void main() {
     test('defaults to false when the server omits it', () {
       final json = requestJson(id: 'r1')..remove('has_pending_offer');
       expect(DjangoMappers.passengerRequest(json).hasPendingOffer, isFalse);
+    });
+  });
+
+  group('PassengerRequest.previouslyOfferedToMe', () {
+    test('parses true and false from the server field', () {
+      expect(
+        DjangoMappers.passengerRequest(requestJson(id: 'r1', previouslyOfferedToMe: true)).previouslyOfferedToMe,
+        isTrue,
+      );
+      expect(
+        DjangoMappers.passengerRequest(requestJson(id: 'r1', previouslyOfferedToMe: false)).previouslyOfferedToMe,
+        isFalse,
+      );
+    });
+
+    test('defaults to false when the server omits it', () {
+      final json = requestJson(id: 'r1')..remove('previously_offered_to_me');
+      expect(DjangoMappers.passengerRequest(json).previouslyOfferedToMe, isFalse);
     });
   });
 

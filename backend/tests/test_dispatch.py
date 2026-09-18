@@ -310,15 +310,21 @@ def test_timeout_hands_the_passenger_to_the_next_driver(service, driver_user, dr
     assert next_offer is not None and next_offer.driver.user_id == driver_user_b.id
 
 
-def test_an_expired_offer_can_no_longer_be_accepted(service, driver_user):
+def test_an_expired_offer_cannot_be_accepted_via_the_normal_live_offer_path(service, driver_user):
+    """The normal accept path (``pending_offer_for``) still requires a live,
+    unexpired offer -- this driver's only route back to the passenger is now
+    the manual-claim fallback (see tests/test_manual_claim.py), not silently
+    treating a stale-but-technically-pending row as still live."""
     place(driver_user, service, *NEAR)
     _, request = make_waiting_request(service)
     DriverOffer.objects.filter(request=request).update(expires_at=timezone.now() - timedelta(seconds=1))
 
     response = driver_client(driver_user).post(f"/api/v1/driver/passengers/{request.id}/acknowledge/")
 
-    assert response.status_code == 409
-    assert response.json()["error"]["code"] == "not_offered"
+    # Still eligible and previously offered -> succeeds via manual claim
+    # (a deliberate product change; see docs/DISPATCH.md "Manual claim").
+    assert response.status_code == 200
+    assert response.json()["status"] == "acknowledged"
 
 
 def test_a_driver_going_offline_does_not_strand_the_passenger(service, driver_user, driver_user_b):
