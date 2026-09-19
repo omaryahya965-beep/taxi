@@ -1,0 +1,50 @@
+{
+  "_comment": [
+    "Service catalogue: the non-geographic definition of every line the app serves.",
+    "`manage.py seed_services` creates any missing service from this file and never",
+    "modifies one that already exists, so tuned live values (widths, validation",
+    "flags, zooms) are safe. Geometry is NOT here: import it per service with",
+    "import_route_geojson / import_service_area_geojson, which is the operator",
+    "workflow documented in docs/MAPS_AND_GEO.md.",
+    "Adding a third line = adding an entry here + importing its two GeoJSON files.",
+    "No Flutter or backend code change is needed for a new service."
+  ],
+  "services": [
+    {
+      "slug": "ramallah-khirbat-al-tira",
+      "name_ar": "رام الله - خربة الطيرة",
+      "name_en": "Ramallah - Khirbat al-Tira",
+      "start_name": "رام الله",
+      "start_name_en": "Ramallah",
+      "end_name": "خربة الطيرة",
+      "end_name_en": "Khirbat al-Tira",
+      "center": {"lat": 31.905, "lng": 35.197},
+      "corridor_width_m": 1500,
+      "corridor_validation_enabled": false,
+      "area_validation_enabled": true,
+      "request_ttl_min": 20,
+      "default_zoom": 15.0,
+      "min_zoom": 12.0,
+      "max_zoom": 19.0,
+      "is_active": true
+    },
+    {
+      "slug": "ramallah-batn-al-hawa",
+      "name_ar": "رام الله - بطن الهوى",
+      "name_en": "Ramallah - Batn al-Hawa",
+      "start_name": "رام الله",
+      "start_name_en": "Ramallah",
+      "end_name": "بطن الهوى",
+      "end_name_en": "Batn al-Hawa",
+      "center": {"lat": 31.902251, "lng": 35.203253},
+      "corridor_width_m": 1500,
+      "corridor_validation_enabled": false,
+      "area_validation_enabled": false,
+      "request_ttl_min": 20,
+      "default_zoom": 15.0,
+      "min_zoom": 12.0,
+      "max_zoom": 19.0,
+      "is_active": true
+    }
+  ]
+}

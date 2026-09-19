@@ -5,6 +5,7 @@ from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
 from common.choices import validate_direction
+from common import latency
 from common.exceptions import Errors
 from common.geo import parse_bbox
 from common.permissions import IsDriver, IsGuestOrDriver
@@ -41,6 +42,7 @@ class DriverMeView(APIView):
 class StartServiceView(APIView):
     permission_classes = [IsDriver]
 
+    @latency.traced("start_service")
     def post(self, request):
         serializer = StartServiceSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -51,8 +53,33 @@ class StartServiceView(APIView):
 class EndServiceView(APIView):
     permission_classes = [IsDriver]
 
+    @latency.traced("end_service")
     def post(self, request):
         return Response(DriverSelfSerializer(shift.end_service(request.user)).data)
+
+
+class ApproachRequestView(APIView):
+    """"أنا جاي": declare you are heading to this waiting passenger (first driver wins)."""
+
+    permission_classes = [IsDriver]
+
+    @latency.traced("approach")
+    def post(self, request, pk):
+        req = lifecycle.approach_request(request.user, pk)
+        context = {"viewer_driver_id": request.user.driver_profile.id, "viewer_in_area": True}
+        return Response(DriverViewRequestSerializer(req, context=context).data)
+
+
+class CancelApproachView(APIView):
+    """"إلغاء التوجه": only the approaching driver can release their own claim."""
+
+    permission_classes = [IsDriver]
+
+    @latency.traced("cancel_approach")
+    def post(self, request, pk):
+        req = lifecycle.cancel_approach(request.user, pk)
+        context = {"viewer_driver_id": request.user.driver_profile.id, "viewer_in_area": True}
+        return Response(DriverViewRequestSerializer(req, context=context).data)
 
 
 class DriverLocationView(APIView):

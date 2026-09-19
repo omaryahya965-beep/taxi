@@ -45,15 +45,23 @@ LatLngPoint? get devFixedDriverLocation {
   return LatLngPoint(lat, lng);
 }
 
-/// One-line proof, printed to the browser console at startup, of whether the
-/// override is active and what it will report.
+/// Proof, printed to the browser console at startup, of whether the override
+/// is active and what it will report. The first line is deliberately in a
+/// fixed, greppable shape -- `[DEV-GPS] ACTIVE lat=... lng=...` or
+/// `[DEV-GPS] INACTIVE (real GPS)` -- so comparing two dev sessions (e.g. one
+/// Chrome window per test driver) side by side never needs more than
+/// skimming each console for that one line.
 void logDevLocationOverrideStatus({String? driverEmail}) {
   final point = devFixedDriverLocation;
+  devLog(
+    point == null
+        ? '[DEV-GPS] INACTIVE (real GPS)'
+        : '[DEV-GPS] ACTIVE lat=${point.latitude} lng=${point.longitude}',
+  );
   devLog(
     '[DEV-GPS] kDebugMode=$kDebugMode '
     'DEV_DRIVER_LAT="$_devLatRaw" DEV_DRIVER_LNG="$_devLngRaw" '
     'driverEmail=${driverEmail ?? "<none yet>"} '
-    'override=${point == null ? "INACTIVE (real GPS)" : "ACTIVE ${point.latitude}, ${point.longitude}"} '
     'service=${point == null ? "LocationService" : "DevOverrideLocationService"}',
   );
 }

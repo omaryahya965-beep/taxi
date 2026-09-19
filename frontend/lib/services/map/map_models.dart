@@ -10,6 +10,8 @@ enum MapMarkerKind {
   driverSelf,
 }
 
+enum MarkerBadge { coming, mine, claimed }
+
 class MapLatLng {
   const MapLatLng(this.latitude, this.longitude);
   final double latitude;
@@ -39,6 +41,7 @@ class MapMarkerData {
     this.status,
     this.subtitle,
     this.heading,
+    this.badge,
   });
 
   final String id;
@@ -51,6 +54,12 @@ class MapMarkerData {
   /// Direction of travel in degrees from north; rotates vehicle markers.
   final double? heading;
 
+  /// Lightweight "أنا جاي" state, drawn as one small pill on the marker:
+  /// [MarkerBadge.coming] (passenger's map: this driver is coming to you),
+  /// [MarkerBadge.mine] (driver's map: you are heading to this passenger),
+  /// [MarkerBadge.claimed] (driver's map: another driver already is).
+  final MarkerBadge? badge;
+
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -61,10 +70,11 @@ class MapMarkerData {
           title == other.title &&
           status == other.status &&
           subtitle == other.subtitle &&
-          heading == other.heading;
+          heading == other.heading &&
+          badge == other.badge;
 
   @override
-  int get hashCode => Object.hash(id, position, kind, title, status, subtitle, heading);
+  int get hashCode => Object.hash(id, position, kind, title, status, subtitle, heading, badge);
 }
 
 /// Read-only marker list with value equality, so providers that recompute an

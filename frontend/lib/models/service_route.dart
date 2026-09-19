@@ -31,21 +31,11 @@ class ServiceRoute {
   final int ackTtlMin;
   final int version;
 
-  String get displayNameAr {
-    if (nameAr.contains('خربة')) return nameAr;
-    if (name.contains('Al-Tira') || nameAr.contains('الطيرة')) {
-      return 'رام الله - خربة الطيرة';
-    }
-    return nameAr;
-  }
+  /// Labels always come from the Service record, never from any per-line
+  /// special case here: a new line is named entirely from backend data.
+  String get displayNameAr => nameAr.isNotEmpty ? nameAr : name;
 
-  String get displayToAreaAr {
-    if (toAreaAr.contains('خربة')) return toAreaAr;
-    if (toArea.contains('Tira') || toAreaAr.contains('الطيرة')) {
-      return 'خربة الطيرة';
-    }
-    return toAreaAr;
-  }
+  String get displayToAreaAr => toAreaAr.isNotEmpty ? toAreaAr : toArea;
 
   factory ServiceRoute.fromJson(Map<String, dynamic> json) {
     return ServiceRoute(

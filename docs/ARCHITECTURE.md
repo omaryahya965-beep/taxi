@@ -15,6 +15,14 @@ A real-time driver–passenger presence map, not a ride-dispatch system:
 
 There is no driver assignment, no offer/claim, and no pickup navigation.
 
+The product runs **several independent service lines**, and a line is data,
+not code: one `Service` row with its own geometry and config. Everything
+service-scoped — map geometry, area validation, REST snapshots, realtime
+partitions, "أنا هون", and the driver shift — is keyed by `service_id`
+(plus `direction`), so two lines never see each other. A third line needs a
+row and its GeoJSON, not a code change. See `docs/MAPS_AND_GEO.md` and
+`docs/CURRENT_STATE.md` "Adding another line".
+
 ## Components
 
 | Layer | Responsibility |
@@ -28,7 +36,7 @@ There is no driver assignment, no offer/claim, and no pickup navigation.
 | Domain services | `backend/passengers/lifecycle.py` (presence state machine), `backend/drivers/shift.py` (shifts, location) |
 | `backend/realtime/` | Group naming, on-commit publisher, WebSocket consumer |
 | PostgreSQL + PostGIS | Source of truth; constraints enforce invariants (partial unique indexes, check constraints) |
-| Redis | Channel layer, cache (incl. geometry cache keyed by `Service.version`), throttle cache |
+| Redis | Channel layer, throttle cache (the service polygon is NOT cached here: it is persisted on the Service row) |
 | Scheduler | `backend/passengers/management/commands/run_scheduler.py` — presence expiry, stale-driver sweep, hourly retention. Production uses Celery beat instead (`backend/config/celery.py`) |
 
 There is exactly one backend (Django) and one map provider (OpenStreetMap via
@@ -59,6 +67,9 @@ WAITING (= active presence) ──cancel──▶ CANCELLED
   while WAITING it refreshes the exact location and expiry.
 * Reads always filter `expires_at > now`, so expired presence never shows
   even if the scheduled expiry job lags.
+* A WAITING request may carry `approaching_driver` ("أنا جاي": one driver's manual
+  intent signal -- at most one driver per passenger and one passenger per driver,
+  cleared automatically; see `REALTIME.md`). It is not a lifecycle state.
 * Optional service-area / corridor validation on `wait_here` — see the
   invariants in `AGENTS.md` and current flag values in `CURRENT_STATE.md`.
 * Every driver eligible for a partition (same service/direction, on shift,
@@ -93,8 +104,16 @@ For the dev-only GPS override used in manual multi-browser testing, see
   its own consumer and rebuilds only when markers or route change.
 * Marker providers (`frontend/lib/providers/map_provider.dart`) return
   value-equal `MarkerList`s, so identical recomputations don't notify.
-* `RouteConfig` is cached in `SharedPreferences` and refetched only when
-  `Service.version` changes.
+* `RouteConfig` is cached in `SharedPreferences` per service and refetched
+  only when that `Service.version` changes.
+* `selectedServiceProvider` is the single source of "which line". It is null
+  until the line (and its direction) is chosen, and the router sends every
+  map screen to `/service` while it is; `PassengerController` and
+  `DriverController` listen to it and, on a change, cancel their
+  subscriptions, drop drivers/passengers/request state and the old
+  `RouteConfig`, then re-hydrate on the new line. A passenger may not switch
+  while waiting, and a driver may not switch while on shift — the latter is
+  also enforced server-side in `drivers/shift.py::start_service`.
 
 ## Database indexes (passenger requests)
 

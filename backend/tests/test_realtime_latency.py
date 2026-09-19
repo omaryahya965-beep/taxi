@@ -167,3 +167,45 @@ async def test_unrelated_fleet_group_receives_nothing():
     await matching_watcher.disconnect()
     await other_service_watcher.disconnect()
     await other_direction_watcher.disconnect()
+
+
+async def test_start_event_is_render_ready_without_any_followup_request_or_heartbeat():
+    """The very first driver_updated already carries everything the marker
+    needs (id, exact position, status, seats, last_seen), so the passenger map
+    can draw it from that one event -- no REST call, no later GPS tick."""
+    service = await create_service()
+    driver = await create_driver("render-ready@example.com")
+    watcher = await fleet_socket(service.id)
+
+    await db(
+        shift.start_service,
+        driver,
+        service_id=service.id,
+        direction="a_to_b",
+        latitude=RAMALLAH[0],
+        longitude=RAMALLAH[1],
+    )
+    event = await watcher.receive_json_from(timeout=1)
+    data = event["data"]
+    assert event["type"] == "driver_updated"
+    for field in ("id", "latitude", "longitude", "status", "available_seats", "last_seen", "updated_at"):
+        assert data.get(field) is not None, field
+    assert data["latitude"] == pytest.approx(RAMALLAH[0])
+    assert data["longitude"] == pytest.approx(RAMALLAH[1])
+    assert "action_id" not in event  # debug correlation is off by default
+    await watcher.disconnect()
+
+
+async def test_end_service_needs_no_location_and_publishes_removal():
+    service = await create_service()
+    driver = await create_driver("end-no-gps@example.com")
+    await db(
+        shift.start_service, driver, service_id=service.id, direction="a_to_b", latitude=RAMALLAH[0], longitude=RAMALLAH[1]
+    )
+    watcher = await fleet_socket(service.id)
+
+    await db(shift.end_service, driver)  # signature takes no coordinates at all
+    event = await watcher.receive_json_from(timeout=1)
+    assert event["type"] == "driver_removed"
+    assert event["reason"] == "service_ended"
+    await watcher.disconnect()

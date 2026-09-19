@@ -13,6 +13,8 @@ class PassengerRequest {
     required this.status,
     this.direction,
     this.expiresAt,
+    this.approachingDriverId,
+    this.approachingAt,
     required this.createdAt,
     required this.updatedAt,
   });
@@ -31,6 +33,13 @@ class PassengerRequest {
   final RequestStatus status;
   final Direction? direction;
   final DateTime? expiresAt;
+
+  /// "أنا جاي": the driver who declared they are heading to this passenger, or
+  /// null. A lightweight intent signal, not a lifecycle state -- the request is
+  /// still just waiting/cancelled/expired. Carried by every realtime update,
+  /// so no extra fetch is needed to learn who is coming.
+  final String? approachingDriverId;
+  final DateTime? approachingAt;
   final DateTime createdAt;
   final DateTime updatedAt;
 
@@ -77,6 +86,8 @@ class PassengerRequest {
       status: RequestStatusX.fromValue(json['status'] as String?),
       direction: DirectionX.fromValue(json['direction'] as String?),
       expiresAt: DateTime.tryParse(json['expires_at'] as String? ?? ''),
+      approachingDriverId: json['approaching_driver_id'] as String?,
+      approachingAt: DateTime.tryParse(json['approaching_at'] as String? ?? ''),
       createdAt: DateTime.tryParse(json['created_at'] as String? ?? '') ??
           DateTime.now(),
       updatedAt: DateTime.tryParse(json['updated_at'] as String? ?? '') ??
@@ -93,6 +104,8 @@ class PassengerRequest {
         'status': status.value,
         'direction': direction?.value,
         'expires_at': expiresAt?.toIso8601String(),
+        'approaching_driver_id': approachingDriverId,
+        'approaching_at': approachingAt?.toIso8601String(),
         'created_at': createdAt.toIso8601String(),
         'updated_at': updatedAt.toIso8601String(),
       };
@@ -113,6 +126,8 @@ class PassengerRequest {
       status: status ?? this.status,
       direction: direction ?? this.direction,
       expiresAt: expiresAt ?? this.expiresAt,
+      approachingDriverId: approachingDriverId,
+      approachingAt: approachingAt,
       createdAt: createdAt,
       updatedAt: DateTime.now(),
     );

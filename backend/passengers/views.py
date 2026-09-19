@@ -6,6 +6,7 @@ from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
+from common import latency
 from common.exceptions import ApiError
 from common.permissions import IsGuestPassenger
 
@@ -63,6 +64,7 @@ class WaitHereView(APIView):
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "wait_here"
 
+    @latency.traced("wait_here")
     def post(self, request):
         serializer = WaitHereSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -77,6 +79,7 @@ class CancelRequestView(APIView):
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "passenger_cancel"
 
+    @latency.traced("cancel")
     def post(self, request, pk):
         req = lifecycle.cancel_request(request.auth, pk)
         return Response(OwnerRequestSerializer(req).data)

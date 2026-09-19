@@ -11,6 +11,7 @@ from common.exceptions import Errors
 from common.geo import make_point
 from realtime.groups import fleet_group, user_group
 from realtime.publisher import EventType, Topic, publish_event, publish_revoke
+from services.geometry import covers_point
 from services.models import Service
 
 from .models import Driver, DriverLocationEvent, DriverReport, DriverStatus
@@ -27,7 +28,7 @@ def get_driver(user, *, for_update: bool = False) -> Driver:
     return driver
 
 
-def publish_driver_updated(driver: Driver):
+def publish_driver_updated(driver: Driver, service: Service | None = None):
     """Broadcast this driver's live position, but only while they are
     physically inside the authoritative service-area polygon.
 
@@ -40,12 +41,12 @@ def publish_driver_updated(driver: Driver):
     """
     from services.geometry import service_area_polygon
 
-    service = Service.objects.only(
-        "id", "route_geom", "service_area_geom", "service_area_width_m", "map_padding_m", "version"
-    ).get(pk=driver.service_id)
+    if service is None:
+        service = Service.objects.only("id", "area_polygon", "area_inputs_hash").get(pk=driver.service_id)
     polygon = service_area_polygon(service)
     if polygon is not None and driver.location is not None and not polygon.covers(driver.location):
         _publish_driver_removed(driver.id, driver.service_id, driver.direction, reason="outside_area")
+        _clear_approach(driver, "driver_left_area")
         return
     publish_event(
         fleet_group(driver.service_id, driver.direction),
@@ -69,8 +70,16 @@ def _publish_driver_removed(driver_id, service_id, direction, reason: str):
     )
 
 
+def _clear_approach(driver: Driver, reason: str):
+    """Release the "أنا جاي" claim this driver holds (if any) and publish it."""
+    from passengers.lifecycle import clear_approach_for_driver
+
+    clear_approach_for_driver(driver.id, reason)
+
+
 def _leave_partition(driver: Driver, reason: str):
     """Announce departure from the current partition and revoke passenger-event access."""
+    _clear_approach(driver, reason)
     if driver.service_id and driver.direction and driver.status != DriverStatus.OFFLINE:
         _publish_driver_removed(driver.id, driver.service_id, driver.direction, reason)
     publish_revoke(user_group(driver.user_id), topic=Topic.PASSENGERS, reason=reason)
@@ -104,7 +113,24 @@ def start_service(user, *, service_id, direction, latitude, longitude, available
         if service is None:
             raise Errors.service_not_found()
 
-        changing_partition = driver.is_on_shift and (driver.service_id != service.id or driver.direction != direction)
+        # Same gate as the passenger side (passengers/lifecycle.py::_check_
+        # service_area): once a service's own polygon has been visually
+        # confirmed (area_validation_enabled), a driver starting outside it
+        # is refused outright rather than silently started but excluded from
+        # every passenger-facing query -- see also publish_driver_updated,
+        # which still handles a driver who was inside and later drifts out.
+        if service.area_validation_enabled and not covers_point(service, point):
+            raise Errors.outside_service_area()
+
+        # One active shift at a time, enforced here rather than only in the app:
+        # a driver already working one line must end that shift before starting
+        # another, so they can never be live in two services at once. Switching
+        # *direction* within the same service stays allowed (it is the same
+        # shift moving to the opposite partition).
+        if driver.is_on_shift and driver.service_id != service.id:
+            raise Errors.shift_active_on_other_service()
+
+        changing_partition = driver.is_on_shift and driver.direction != direction
         if changing_partition:
             _leave_partition(driver, reason="partition_changed")
 
@@ -120,7 +146,7 @@ def start_service(user, *, service_id, direction, latitude, longitude, available
         driver.status = driver.status_for_seats()
         driver.save()
         _record_history(driver, force=True)
-        publish_driver_updated(driver)
+        publish_driver_updated(driver, service)
     return driver
 
 

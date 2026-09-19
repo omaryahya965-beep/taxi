@@ -60,7 +60,12 @@ class _SignupScreenState extends ConsumerState<SignupScreen> {
             .timeout(const Duration(seconds: 3), onTimeout: () => []);
         await ref.read(selectedServiceProvider.notifier).loadSaved(routes);
       } catch (_) {}
-      if (mounted) context.go(AppRoutes.driver);
+      // The line (and its direction) is chosen before the map whenever more
+      // than one line is open -- see SelectedServiceNotifier.
+      final target = ref.read(selectedServiceProvider) == null
+          ? AppRoutes.service
+          : AppRoutes.driver;
+      if (mounted) context.go(target);
     } catch (e) {
       setState(() {
         _error = e is AppException ? e.message : ErrorMessages.signupFailed;

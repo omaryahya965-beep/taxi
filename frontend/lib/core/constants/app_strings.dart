@@ -10,9 +10,6 @@ class AppStrings {
   static const logout = 'تسجيل الخروج';
   static const passenger = 'راكب';
   static const driver = 'سائق';
-  static const ramallah = 'رام الله';
-  static const alTira = 'خربة الطيرة';
-  static const routeName = 'رام الله - خربة الطيرة';
   static const nearbyServices = 'السيرفسات القريبة';
   static const startService = 'بدء السيرفس';
   static const endService = 'إنهاء السيرفس';
@@ -50,7 +47,6 @@ class AppStrings {
       'تم إظهار موقعك للسائقين القريبين.';
   static const waitingCancelled = 'تم إلغاء انتظار السيرفس';
   static const waitingBanner = 'موقعك ظاهر للسائقين القريبين';
-  static const routeArrow = 'رام الله ↔ خربة الطيرة';
   static const noNearbyTaxis = 'لا توجد سيارات سيرفس قريبة حاليًا';
   static const serviceStarted = 'تم بدء السيرفس. موقعك يظهر الآن للركاب.';
   static const serviceEnded = 'تم إنهاء السيرفس';
@@ -135,11 +131,9 @@ class ErrorMessages {
 class MapConstants {
   MapConstants._();
 
-  static const ramallahLat = 31.9038;
-  static const ramallahLng = 35.2034;
-  /// جنوب Vanilla Al-Tireh (شوارع Zanubia / Athens) في حي الطيرة، رام الله.
-  static const alTiraLat = 31.90675;
-  static const alTiraLng = 35.19048;
+  // No line's coordinates live here: every centre, bound and endpoint comes
+  // from the selected Service's own geometry (RouteConfig), so adding a line
+  // is data, not code.
   static const defaultZoom = 14.25;
   static const passengerLocalZoom = 15.0;
   static const driverStaleSeconds = 90;

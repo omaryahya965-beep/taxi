@@ -45,11 +45,20 @@ final routerProvider = Provider<GoRouter>((ref) {
       final location = state.matchedLocation;
       final driverArea =
           location == AppRoutes.driver || location == AppRoutes.driverSetup;
-      if (!driverArea) return null;
-      final session = ref.read(sessionProvider);
-      if (session.loading) return null;
-      if (!(session.isAuthenticated && session.isDriver)) {
-        return AppRoutes.login;
+      if (driverArea) {
+        final session = ref.read(sessionProvider);
+        if (session.loading) return null;
+        if (!(session.isAuthenticated && session.isDriver)) {
+          return AppRoutes.login;
+        }
+      }
+      // No map without a line: every service-scoped screen derives its
+      // geometry, snapshot and realtime partition from the selected Service,
+      // so entering one with no selection (or right after clearing it) always
+      // goes through the selection screen instead.
+      final mapArea = driverArea || location == AppRoutes.passenger;
+      if (mapArea && ref.read(selectedServiceProvider) == null) {
+        return AppRoutes.service;
       }
       return null;
     },

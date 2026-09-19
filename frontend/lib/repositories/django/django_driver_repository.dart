@@ -112,6 +112,14 @@ class DjangoDriverRepository implements DriverRepository {
   }
 
   @override
+  Future<PassengerRequest> approachPassenger(String requestId) async =>
+      DjangoMappers.passengerRequest(await backend.drivers.approach(requestId));
+
+  @override
+  Future<PassengerRequest> cancelApproach(String requestId) async =>
+      DjangoMappers.passengerRequest(await backend.drivers.cancelApproach(requestId));
+
+  @override
   Future<Driver> startService({
     required Driver driver,
     required double latitude,
@@ -121,7 +129,12 @@ class DjangoDriverRepository implements DriverRepository {
     if (!Validators.isValidLatLng(latitude, longitude)) {
       throw const AppException(ErrorMessages.invalidCoordinates);
     }
-    final serviceId = driver.serviceId.isNotEmpty ? driver.serviceId : (_serviceHint ?? '');
+    // The hint is the line the driver has actually selected in this session;
+    // `driver.serviceId` is whatever the server last stored on the record, so
+    // after switching lines it is the *previous* service and must not win --
+    // otherwise "ابدأ السيرفس" would start a shift on the old line.
+    final hint = _serviceHint;
+    final serviceId = (hint != null && hint.isNotEmpty) ? hint : driver.serviceId;
     _serviceHint = serviceId;
     return _remember(await backend.drivers.startService(
       serviceId: serviceId,

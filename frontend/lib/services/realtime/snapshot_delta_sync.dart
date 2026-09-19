@@ -1,8 +1,11 @@
 import 'dart:async';
 
 
+import 'package:flutter/scheduler.dart';
+
 import 'realtime_ws_client.dart';
 import '../../core/utils/dev_log.dart';
+import '../../core/utils/latency_trace.dart';
 
 /// Initial snapshot + realtime deltas for one subscription topic.
 ///
@@ -90,8 +93,21 @@ class SnapshotDeltaSync {
       default:
         if (_loading) {
           _buffer.add(message);
-        } else if (applyEvent(message)) {
-          emit();
+        } else {
+          final traceId = latencyLogsEnabled ? message.raw['action_id'] as String? : null;
+          if (traceId != null) LatencyTrace.mark('ws-recv ${message.type}', id: traceId);
+          final changed = applyEvent(message);
+          if (traceId != null) LatencyTrace.mark('keyed-store-updated changed=$changed', id: traceId);
+          if (changed) {
+            emit();
+            if (traceId != null) {
+              LatencyTrace.mark('emitted', id: traceId);
+              SchedulerBinding.instance.addPostFrameCallback(
+                (_) => LatencyTrace.mark('frame-rendered', id: traceId),
+              );
+              SchedulerBinding.instance.scheduleFrame();
+            }
+          }
         }
     }
   }

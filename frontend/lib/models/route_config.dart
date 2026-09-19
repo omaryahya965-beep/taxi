@@ -117,21 +117,11 @@ class RouteConfig {
   final LatLngPoint? configuredCenter;
   final LatLngPoint? officePoint;
 
-  String get displayNameAr {
-    if (nameAr.contains('خربة')) return nameAr;
-    if (name.contains('Al-Tira') || nameAr.contains('الطيرة')) {
-      return 'رام الله - خربة الطيرة';
-    }
-    return nameAr;
-  }
+  /// Labels always come from the Service record, never from any per-line
+  /// special case here: a new line is named entirely from backend data.
+  String get displayNameAr => nameAr.isNotEmpty ? nameAr : name;
 
-  String get displayToAreaAr {
-    if (toAreaAr.contains('خربة')) return toAreaAr;
-    if (toArea.contains('Tira') || toAreaAr.contains('الطيرة')) {
-      return 'خربة الطيرة';
-    }
-    return toAreaAr;
-  }
+  String get displayToAreaAr => toAreaAr.isNotEmpty ? toAreaAr : toArea;
 
   /// Camera focus point, or null when the service has no geometry at all.
   LatLngPoint? get center => configuredCenter ?? bounds?.center;

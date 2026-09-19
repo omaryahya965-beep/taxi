@@ -173,12 +173,19 @@ SIMPLE_JWT = {
     "USER_ID_CLAIM": "user_id",
 }
 
+# Debug-only correlated action timing; see common/latency.py. Off by default.
+LATENCY_LOGS = env.bool("LATENCY_LOGS", default=False)
+
 # --- CORS (Flutter Web dev server runs on a random localhost port) ----------
 
 CORS_ALLOWED_ORIGINS = env.list("CORS_ALLOWED_ORIGINS", default=[])
 CORS_ALLOWED_ORIGIN_REGEXES = (
     [r"^http://localhost:\d+$", r"^http://127\.0\.0\.1:\d+$"] if DEBUG else []
 )
+if LATENCY_LOGS:
+    from corsheaders.defaults import default_headers
+
+    CORS_ALLOW_HEADERS = (*default_headers, "x-action-id")
 
 # --- Domain configuration ---------------------------------------------------
 

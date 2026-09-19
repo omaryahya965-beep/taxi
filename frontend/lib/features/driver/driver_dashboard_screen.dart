@@ -23,6 +23,7 @@ import '../../services/map/map_zoom_controls.dart';
 import '../../services/map/service_map_view.dart';
 import '../../shared/dialogs/confirm_dialog.dart';
 import '../../shared/empty_states/empty_view.dart';
+import 'widgets/approach_actions.dart';
 
 /// A presence-only live map: this driver sees every active passenger in
 /// their own partition. There is no assignment, offer, or pickup concept --
@@ -49,6 +50,23 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
   void dispose() {
     unawaited(_controller?.leaveScreen());
     super.dispose();
+  }
+
+  /// Switch to another line. A driver may only work one line at a time, so an
+  /// active shift has to be ended first -- the server refuses a shift on a
+  /// second service anyway (see backend/drivers/shift.py), this just says so
+  /// before the round-trip.
+  void _changeLine() {
+    if (ref.read(driverControllerProvider).tracking) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('أنهِ السيرفس أولاً قبل تغيير خط العمل.'),
+        ),
+      );
+      return;
+    }
+    ref.read(selectedServiceProvider.notifier).clear();
+    context.go(AppRoutes.service);
   }
 
   void _openPassengerSheet(PassengerRequest r, {double? distanceMeters}) {
@@ -153,7 +171,7 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                         size: 18, color: AppDesignTokens.textSecondary),
                     const SizedBox(width: AppDesignTokens.space8),
                     Text(
-                      'الوجهة: ${r.direction == Direction.aToB ? "إلى ${service?.toAreaAr ?? 'خربة الطيرة'}" : (r.direction == Direction.bToA ? "إلى ${service?.fromAreaAr ?? 'رام الله'}" : "على مسار الخط")}',
+                      'الوجهة: ${r.direction == Direction.aToB ? "إلى ${service?.displayToAreaAr ?? ''}" : (r.direction == Direction.bToA ? "إلى ${service?.fromAreaAr ?? ''}" : "على مسار الخط")}',
                       style: const TextStyle(
                         fontSize: 14,
                         color: AppDesignTokens.primaryTealDark,
@@ -162,6 +180,8 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                     ),
                   ],
                 ),
+                const SizedBox(height: AppDesignTokens.space16),
+                ApproachActions(requestId: r.id),
               ],
             ),
           ),
@@ -204,6 +224,32 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
       return LatLngPoint(s.driver!.latitude!, s.driver!.longitude!);
     }
     return null;
+  }
+
+  /// Shared by every "بدء العمل" entry point (including the ones reached via
+  /// a permission prompt) so a rejection -- e.g. `outside_service_area` when
+  /// starting outside the selected line's confirmed area -- always surfaces
+  /// the server's Arabic message instead of being silently dropped.
+  Future<void> _startService() async {
+    try {
+      await ref.read(driverControllerProvider.notifier).startService();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text(AppStrings.serviceStarted)),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              e is AppException ? e.message : ErrorMessages.generic,
+            ),
+            backgroundColor: AppDesignTokens.error,
+          ),
+        );
+      }
+    }
   }
 
   Future<void> _confirmEnd() async {
@@ -362,8 +408,8 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                                     children: [
                                       Text(
                                         view.direction == Direction.aToB
-                                            ? '${service?.fromAreaAr ?? "رام الله"} ← ${service?.toAreaAr ?? "الطيرة"}'
-                                            : '${service?.toAreaAr ?? "الطيرة"} ← ${service?.fromAreaAr ?? "رام الله"}',
+                                            ? '${service?.fromAreaAr ?? ""} ← ${service?.displayToAreaAr ?? ""}'
+                                            : '${service?.displayToAreaAr ?? ""} ← ${service?.fromAreaAr ?? ""}',
                                         style: const TextStyle(
                                           fontSize: 13,
                                           fontWeight: FontWeight.bold,
@@ -377,7 +423,7 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                                     ],
                                   ),
                                   Text(
-                                    service?.displayNameAr ?? 'رام الله ↔ خربة الطيرة',
+                                    service?.displayNameAr ?? '',
                                     style: const TextStyle(
                                       fontSize: 11,
                                       color: AppDesignTokens.textSecondary,
@@ -388,6 +434,15 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                               ),
                             ),
                           ),
+                        ),
+
+                        // Change line
+                        IconButton(
+                          tooltip: 'تغيير خط العمل',
+                          visualDensity: VisualDensity.compact,
+                          icon: const Icon(Icons.alt_route_rounded,
+                              color: AppDesignTokens.textSecondary, size: 20),
+                          onPressed: _changeLine,
                         ),
 
                         // Signout icon
@@ -704,7 +759,7 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                 .read(driverControllerProvider.notifier)
                 .ensureLocation();
             if (p == LocationPermissionUi.granted) {
-              await ref.read(driverControllerProvider.notifier).startService();
+              await _startService();
             }
           },
         ),
@@ -737,7 +792,7 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                 .read(driverControllerProvider.notifier)
                 .ensureLocation();
             if (p == LocationPermissionUi.granted) {
-              await ref.read(driverControllerProvider.notifier).startService();
+              await _startService();
             } else if (p == LocationPermissionUi.deniedForever && mounted) {
               ScaffoldMessenger.of(context).showSnackBar(
                 const SnackBar(
@@ -814,27 +869,7 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
           'بدء العمل على المسار',
           style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
         ),
-        onPressed: () async {
-          try {
-            await ref.read(driverControllerProvider.notifier).startService();
-            if (mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text(AppStrings.serviceStarted)),
-              );
-            }
-          } catch (e) {
-            if (mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text(
-                    e is AppException ? e.message : ErrorMessages.generic,
-                  ),
-                  backgroundColor: AppDesignTokens.error,
-                ),
-              );
-            }
-          }
-        },
+        onPressed: _startService,
       ),
     );
   }

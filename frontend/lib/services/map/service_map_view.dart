@@ -28,19 +28,16 @@ class ServiceMapView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return RepaintBoundary(
-      child: SizedBox.expand(
-        child: Directionality(
-          textDirection: TextDirection.ltr,
-          child: OsmLiveMapView(
-            markers: markers,
-            routeConfig: routeConfig,
-            userLocation: userLocation,
-            onMarkerTap: onMarkerTap,
-            onCreated: onCreated,
-            onUserGesture: onUserGesture,
-          ),
-        ),
+    // OsmLiveMapView already provides the map's RepaintBoundary and
+    // Directionality; wrapping them again here only added a second layer.
+    return SizedBox.expand(
+      child: OsmLiveMapView(
+        markers: markers,
+        routeConfig: routeConfig,
+        userLocation: userLocation,
+        onMarkerTap: onMarkerTap,
+        onCreated: onCreated,
+        onUserGesture: onUserGesture,
       ),
     );
   }

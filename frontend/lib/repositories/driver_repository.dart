@@ -46,5 +46,9 @@ abstract class DriverRepository {
 
   Future<Driver> endService(String driverId);
 
+  /// "أنا جاي" / "إلغاء التوجه": server-confirmed, returns the updated request.
+  Future<PassengerRequest> approachPassenger(String requestId);
+  Future<PassengerRequest> cancelApproach(String requestId);
+
   Future<void> disposeWatch();
 }

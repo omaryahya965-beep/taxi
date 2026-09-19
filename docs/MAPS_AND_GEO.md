@@ -6,6 +6,32 @@ how both maps are framed and masked. Read this before touching
 fields), or `frontend/lib/services/map/`. There is no dynamic pickup
 navigation in this product.
 
+## Every line owns its own geometry
+
+There is more than one service line, and each is a plain `Service` row: its
+own `route_geom`, `service_area_geom`, `office_point`, widths, bounds and
+validation flags. Nothing below is global — the polygon, bubble, mask,
+camera bounds and `covers_point` check always take a `Service` argument and
+always the **selected** one (`frontend/lib/providers/service_provider.dart`).
+
+Consequences worth stating explicitly, because breaking them is easy and
+silent:
+
+* Never merge or compare two services' geometry, and never reuse one line's
+  coordinates, width, or bounds as a default for another. A width that
+  frames one line's streets well will be wrong for a line whose streets sit
+  differently; start from the field default and tune per service.
+* Adding a line is data only: two GeoJSON files under
+  `backend/services/route_data/`, an entry in `route_data/services.json`,
+  and the generic `seed_services` / `import_route_geojson` /
+  `import_service_area_geojson` commands (`--service <slug|id>`;
+  `--office-from-point` takes the office from the single `Point` feature in
+  the service-area file). No per-line command, model, class or branch.
+* The imported geometry is authoritative and is stored exactly as supplied.
+  Simplification is a **display** concern only (`_forDisplay()` stride
+  decimation in the Flutter map view); it never rewrites what the backend
+  serves or validates against.
+
 ## Two independent input geometries (never mix these)
 
 | Field | What it is | Required |
@@ -16,8 +42,8 @@ navigation in this product.
 
 **The service-area polygon** — used for the blue map bubble, the outside-area
 mask, camera framing, and `outside_service_area` validation — is computed in
-exactly one place: `services/geometry.py::_compute` /
-`map_geometry` / `service_area_polygon`. It's `ST_Buffer` (smooth,
+exactly one place: `services/geometry.py::_compute` (via `regenerate`) and
+read through `map_geometry` / `service_area_polygon`. It's `ST_Buffer` (smooth,
 `quad_segs=8`) of the union of whichever of `route_geom` / `service_area_geom`
 are set, by `service_area_width_m`; `map_padding_m` adds camera breathing
 room on top. Falls back to a circle around `Service.center` only if neither
@@ -30,22 +56,55 @@ point inside the service area" — used identically for driver visibility
 gating (`passengers/lifecycle.py::_broadcast_waiting_location`). Never write
 a second polygon-membership check.
 
-Cached in Redis keyed by `f"...:{service.pk}:{service.version}"` —
-`Service.save()` auto-bumps `version` whenever a field in `VERSIONED_FIELDS`
-changes, which invalidates the cache and the Flutter-side `RouteConfig` cache
-together.
+**The polygon is a persisted, precomputed artifact.** Building it (PostGIS
+buffer/union) takes 5-6 s for the real lines, so it is generated only when its
+inputs change -- `Service.save()` regenerates it when `route_geom`,
+`service_area_geom`, `service_area_width_m`, `map_padding_m` or `center` change
+(detected by a fingerprint, `area_inputs_hash`; unrelated metadata edits do
+not rebuild) -- and stored on the row: `area_polygon` (the generated
+Polygon, the exact one served to apps and used by `covers_point`),
+`map_derived` (bounds/center) and `area_inputs_hash`. The source geometries
+are never overwritten. Every operator path (import commands, admin, the staff
+PUT endpoints) goes through `save()`, so the polygon is ready when they finish
+(the PUTs and admin saves therefore take seconds -- by design, not a live
+request). Runtime only reads the stored geometry: a Redis flush, a server or
+worker restart, or any cache miss cannot cause a rebuild, and there is no
+warm-up job. A service whose geometry was never generated (or bypassed `save()`
+via `.update()`) is *not ready*: readers raise `service_geometry_not_ready`
+(HTTP 503) rather than silently building inside a request. Fix/verify with
+`manage.py regenerate_service_geometry [--service X] [--force] [--check]`
+(`--check` exits non-zero on stale/not-ready services; bump
+`geometry.ALGORITHM_VERSION` when the generation rules change).
+`Service.version` still bumps on `VERSIONED_FIELDS` changes and invalidates the
+Flutter-side `RouteConfig` cache.
 
 ## Validation flags (independent, both default False)
 
 | Flag | Checked in | Effect when True |
 |---|---|---|
 | `corridor_validation_enabled` | `passengers/lifecycle.py::_check_corridor` | rejects "أنا هون" further than `corridor_width_m` from `route_geom` (centerline distance) |
-| `area_validation_enabled` | `passengers/lifecycle.py::_check_service_area` | rejects "أنا هون" outside the service-area polygon (`outside_service_area`, 422) |
+| `area_validation_enabled` | `passengers/lifecycle.py::_check_service_area` (passenger) and `drivers/shift.py::start_service` (driver) | rejects "أنا هون" / "ابدأ السيرفس" outside that service's own polygon (`outside_service_area`, 422) |
 
 Both require the route to already be `route_verified` (corridor) or are
 independent of it (area). Neither should be flipped except by deliberate
 human action after visually confirming the geometry — see `CURRENT_STATE.md`
 for current values.
+
+`area_validation_enabled` is a **hard, symmetric gate on both sides of the
+map** once flipped: a passenger outside the polygon can't create a WAITING
+presence, and a driver outside it can't start a shift — both fail with the
+same error before any row is written or any event published. This is
+distinct from, and layered on top of, an **unconditional** geographic filter
+that already exists independently of the flag: `Driver.objects.visible()`
+(`drivers/models.py`) always excludes an out-of-polygon driver from the REST
+fleet snapshot, and `drivers/shift.py::publish_driver_updated` always
+substitutes `driver_removed` (reason `outside_area`) for `driver_updated`
+once an already-started driver drifts outside — so a driver who was inside
+when their shift began and later leaves stops being operationally visible
+immediately, without waiting for the normal stale-driver timeout, regardless
+of whether the flag is set. The flag only controls whether *starting* a
+shift or presence outside the polygon is refused outright versus silently
+invisible.
 
 ## Route geometry pipeline (operator workflow, not runtime)
 
@@ -65,12 +124,12 @@ Layer order, bottom to top: OSM tiles → **outside-area mask** → service-area
 polygon (light-blue bubble) → service route polyline (static visual context
 only) → office landmark marker → operational markers.
 
-* **Outside-area mask**: one `fm.Polygon` whose outer ring is a world-covering
-  rectangle and whose `holePointsList` is the service-area shape(s) — the
+* **Outside-area mask**: one `fm.Polygon` whose outer ring is a rectangle
+  well past the service bounds (±1°) and whose `holePointsList` is the service-area shape(s) — the
   tiles inside the hole are untouched; only the outside is tinted. Never
   crops or re-renders tile data.
 * **Camera framing**: `RouteConfig.bounds` (server-computed area + padding)
-  drives the initial `fitBounds` on `onMapReady`, identically for passenger
+  drives the initial framing (`initialCameraFit`, so the first frame is already framed), identically for passenger
   and driver. Never fit to GPS alone on initial load.
 * **Pan constraint**: `fm.CameraConstraint.containCenter(bounds: ...)` on the
   same bounds — soft (viewport edges may still show a little beyond it), so
@@ -81,6 +140,169 @@ only) → office landmark marker → operational markers.
 * Nothing here is hardcoded: refining the real route or service-area network
   later is a backend-only change (admin, management commands, or
   `PUT /services/{id}/service-area/`), never a Flutter change.
+
+## Mobile performance (Android first)
+
+The dominant cost behind pan/zoom jank was never the polygon/mask geometry
+itself — it was rebuilding the layer *widgets* on every unrelated
+`OsmLiveMapView` rebuild (a GPS tick, a realtime marker delta, a parent
+`Consumer` re-running because some unrelated dashboard state changed).
+flutter_map already re-simplifies `Polygon`/`Polyline` points per zoom level
+and caches the result (`simplificationTolerance`, keyed by `zoom.floor()`),
+but that cache lives in the layer's `State` and is cleared in
+`didUpdateWidget` — which fires whenever a *new* layer widget instance
+replaces the old one, even one with identical content. Constructing a fresh
+`fm.PolygonLayer(...)`/`fm.PolylineLayer(...)` inline on every build (as
+this file used to) therefore silently defeated that cache on every
+unrelated rebuild, forcing full re-projection/re-simplification of the
+service-area/mask/route points far more often than necessary.
+
+The fix, entirely inside `OsmLiveMapView`'s `State`:
+
+* The outside-area mask, service-area bubble, service-route polyline, and
+  office-landmark marker are each built **once**, in `_refreshServiceLayers`,
+  and cached as `Widget` fields (`_outsideMaskLayer`, `_areaPolygonLayer`,
+  `_servicePolylineLayer`, `_officeMarkerLayer`) — rebuilt only when
+  `RouteConfig` identity actually changes, never on a GPS tick or a realtime
+  marker delta. `build()` reuses the exact same widget instances every other
+  time, so Flutter's element diffing short-circuits (`oldWidget == newWidget`
+  is trivially true for an identical object) and flutter_map's own
+  simplification cache survives. Switching lines changes the `RouteConfig`
+  identity, so the cached layers are rebuilt from the new line's geometry —
+  the caching is per line and never leaks the previous one's bubble, mask,
+  route or office marker onto the new map.
+* `TileLayer` and its `NetworkTileProvider` are likewise built once
+  (`late final` fields) instead of constructed fresh per build, so the tile
+  provider (and its one long-lived HTTP client) is never silently churned;
+  flutter_map (8.3.2) disposes it with the layer.
+* **Tile loading settings** (all in `OsmLiveMapView`): official OSM URL
+  `https://tile.openstreetmap.org/{z}/{x}/{y}.png` (no mirror, no
+  `fallbackUrl`, which bypasses caching); `retinaMode: false` (emulated
+  retina would request four tiles per tile); `panBuffer: 1` and default
+  `keepBuffer`; default `NetworkTileProvider` so the built-in persistent
+  on-disk cache (HTTP-header-driven) and `abortObsoleteRequests` (tiles
+  abandoned by fast pan/zoom stop downloading) stay ON — both were previously
+  disabled/oversized (`abortObsoleteRequests: false`, `panBuffer: 2`,
+  `keepBuffer: 4`). No bulk prefetch: OSM policy forbids it.
+* **Renderer**: the explicit `EnableImpeller=false` manifest opt-out (present
+  since the initial commit, undocumented, no recorded bug) was removed;
+  Android uses Flutter's default renderer.
+* **Outside mask ring** is the service bounds ±1° (not ±85° world): same
+  look, but coordinates stay small instead of ~1e8 px at high zoom.
+  Display-only.
+* `_forDisplay()` additionally pre-reduces point counts (uniform stride
+  decimation, first/last point always kept) for the service-area shapes and
+  route polyline before they ever reach flutter_map — a coarse, deterministic
+  cap that keeps the baseline point count (and therefore memory and
+  first-simplify cost) bounded regardless of how many points the backend
+  legitimately returns for a large or finely-traced network. This is
+  **display-only**: it never touches `Service.route_geom` /
+  `service_area_geom`, PostGIS eligibility filtering, or backend validation,
+  all of which keep using the full authoritative geometry.
+* Markers are unaffected by any of this — the marker layer is deliberately
+  still rebuilt on every relevant change (that's the whole point of a live
+  map), but `_mapMarkers()` already skips rebuilding the marker list itself
+  when neither the marker set nor the clustering zoom step changed.
+
+Regression guard: `frontend/test/map_layer_stability_test.dart` asserts the
+outside-mask `PolygonLayer` widget instance is `identical()` across two
+builds that share the same `RouteConfig` but differ in markers (simulating a
+realtime delta, and separately an initial multi-marker snapshot) — if a
+future change reconstructs these layers per-build again, this test fails.
+
+## Live-marker scalability
+
+One `driver_updated` / `passenger_updated` (already a keyed-store entry
+replace, `keyed_realtime_store.dart`) costs: repository `emit()` (O(N) list
+copy) -> controller `state` -> the marker provider recomputes the marker list
+(O(N), value-equal `MarkerList`) -> only the map's own `Consumer` rebuilds ->
+`OsmLiveMapView._mapMarkers` reuses the cached `fm.Marker` for every unchanged
+marker -> `MarkerLayer` relays out its children. Tile layer, mask, bubble,
+route, office marker, camera and the rest of the dashboard are untouched
+(asserted in `frontend/test/marker_scalability_test.dart`). A burst arriving
+within one frame collapses into one map rebuild, newest value per id wins,
+nothing accumulates (100 updates on 250 markers: ~2-5 ms to apply, one
+build).
+
+Measured (desktop test VM, Dart/widget CPU only -- **not** the phone's raster
+thread or tiles): store+provider < 1 ms even at 500 markers; the cost that
+grows is the `MarkerLayer` pass over markers actually built. At overview
+zoom, clustering (>= 11 markers, zoom < 16.5) and flutter_map's own
+off-screen culling (`pixelBounds.overlaps`) keep 500 markers at ~7-14 ms per
+update. Worst case -- street zoom, every marker inside the viewport, so
+nothing is clustered or culled -- per update: 50 markers ~12 ms, 100 ~15 ms,
+250 ~26-37 ms, 500 ~50-65 ms (`DENSE` lines in that test). Experiments that
+did **not** help and were reverted: a `RepaintBoundary` per marker, and
+removing marker shadows (no CPU change; shadow raster cost is GPU-side and
+unmeasurable here). So no viewport culling, extra clustering, coalescing or
+`CustomPainter` marker layer was added; revisit only if on-device profiling
+shows in-view marker counts in the hundreds are real.
+
+On-device measurement (debug/profile only, inert without the define, never in
+release): `flutter run --profile -d <id> --dart-define=DEV_SYNTHETIC_MARKERS=250`
+plus optional `--dart-define=DEV_SYNTHETIC_MODE=idle|one|burst50|burst100`
+(`lib/services/dev/synthetic_markers.dart`).
+
+## Mobile startup (fake location + first-seconds jank)
+
+Two related Android startup bugs and their fixes:
+
+**1. A fake self-location marker at the service center, jumping to the real
+GPS position a few seconds later.** The passenger's `mapOrigin` getter
+(`frontend/lib/providers/passenger_provider.dart`) deliberately falls back to
+`RouteConfig.center` when no GPS fix is known yet — that fallback exists
+*only* for camera framing and the "nearby drivers" radius filter, both of
+which need *some* reference point even before GPS resolves. The bug was
+`passengerMarkersProvider` (`frontend/lib/providers/map_provider.dart`) using
+that same `mapOrigin` to place the rendered "this is you" marker, so it
+appeared at the service center immediately (a real place, but never where
+the passenger actually is) and then jumped once a real fix arrived. Fixed by
+having the marker read `session.userLocation` directly — which is `null`
+until `LocationService` has actually produced a fix (a fresh
+`getCurrent()`/`watch()` result, gated by the existing 2-minute
+last-known-position freshness rule) — so **no self marker is ever rendered
+before a real, fresh GPS fix exists**. The idle-state bottom card also shows
+"جاري تحديد موقعك..." while permission is granted but no fix has arrived yet,
+so the passenger isn't left wondering why nothing is happening.
+
+**2. One camera action at startup, and no auto-follow of GPS.** The map's
+first frame is already framed on the service-area bounds (`MapOptions.
+initialCameraFit`, route + bubble + padding). If bounds arrive later (cache
+miss), or the service version changes, `didUpdateWidget` fits once. The
+first GPS fix only shows the self marker: it never moves the camera. A
+former "center once on first fix at zoom 18" jump was removed -- it was an
+extra camera move during startup (jank) and landed on a zoom where the
+service bubble filled the screen. Centering on the user is now only the
+explicit recenter button. Framing was also previously a *second* move
+(centre/zoom guess, then `fitCamera` in `onMapReady`), which flashed an
+unstable first view; `onMapReady` now fits only if bounds were unknown at
+creation.
+
+**First-seconds jank.** Code inspection (see the temporary `[MAP-STARTUP]` /
+`[GPS-STARTUP]` `devLog` timestamps added at `OsmLiveMapView.initState`,
+`onMapReady`, and each stage of `PassengerController._hydrate`/
+`_ensureGpsWatch`) found `_hydrate` was serialized: it awaited the
+`activeFor` REST call (an unrelated "restore my active request" check)
+*before* starting the driver-fleet listener, the "my request" realtime
+channel, or the GPS permission check/first fix. The map surface itself was
+never blocked by this (it renders from the first frame regardless of
+`_hydrate`), but real data — the first driver markers and the first GPS fix —
+was needlessly delayed behind one REST round-trip. Fixed by starting all
+three independent startup tasks concurrently; `activeFor`'s result (used
+only to restore direction/`myRequest`) is applied when it resolves, and the
+driver/my-request listeners are only restarted if that reveals a different
+direction than the one they were started with. Static geometry, tile
+loading, and marker-list caching are unaffected by any of this (see "Mobile
+performance" above) — a multi-marker initial snapshot renders in one update
+and does not disturb the static layers either (see the second case in
+`map_layer_stability_test.dart`).
+
+The `[MAP-STARTUP]`/`[GPS-STARTUP]` logs are debug-only (`devLog`, compiled
+out of release) and fire once per screen open, not per frame — left in
+deliberately as low-noise diagnostics, following the existing `[DEV-GPS]`
+precedent.
+
+Regression guard: `frontend/test/mobile_startup_test.dart`.
 
 ## No pickup navigation
 
@@ -102,9 +324,29 @@ authenticated account — a previous attempt at that depended on auth-state
 timing and provider rebuild order, which was fragile; the dart-define
 approach has no such dependency.
 
+`locationServiceProvider` is a plain (non-family) `Provider`: its value is
+resolved once per process and never re-evaluated, so once a session resolves
+to the override there is no code path that can later swap in real
+geolocation for that session — "one effective location source" holds by
+construction, not by convention. If the defines are absent or unparsable,
+the override is simply never selected and the real `LocationService` is
+returned untouched; there is no fake/default coordinate anywhere in that
+fallback path. `[DEV-GPS] ACTIVE lat=... lng=...` /
+`[DEV-GPS] INACTIVE (real GPS)` prints once at resolution, and
+`[DEV-GPS] POST driver/location lat=... lng=...` prints on every write
+(start-service and the throttled heartbeat/tracking write alike), so which
+source is live is never something that has to be inferred from where a
+marker happens to land — see `DEV_TESTING.md` for the failure mode this
+catches (a `flutter run` session that never actually got the dart-define, so
+real browser geolocation silently took over instead).
+
 ## Tests
 
 `backend/tests/test_service_area.py`, `test_spatial.py`,
 `frontend/test/route_config_service_area_test.dart`,
 `frontend/test/map_and_privacy_test.dart` (mask/camera-constraint cases),
+`frontend/test/map_layer_stability_test.dart` (static layer widgets survive
+unrelated rebuilds and a multi-marker initial snapshot -- the mobile
+pan/zoom performance guard), `frontend/test/mobile_startup_test.dart` (no
+fake self-location marker),
 `frontend/test/dev/dev_location_override_test.dart`.

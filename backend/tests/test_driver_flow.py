@@ -37,6 +37,34 @@ def test_start_service_requires_vehicle_number(service):
     assert response.json()["error"]["code"] == "vehicle_required"
 
 
+def test_active_shift_blocks_starting_another_service(service, other_service, driver_user):
+    """One line at a time, enforced by the server rather than only by the app.
+
+    A driver live on one line must end that shift before starting another, so
+    they can never appear in two services' partitions at once.
+    """
+    client = driver_client(driver_user)
+    start_shift(client, service, "a_to_b")
+
+    response = client.post(
+        "/api/v1/driver/start-service/",
+        {"service_id": str(other_service.id), "direction": "a_to_b", **dict(zip(("latitude", "longitude"), RAMALLAH))},
+        format="json",
+    )
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "shift_active_on_other_service"
+    driver = Driver.objects.get(user=driver_user)
+    assert driver.service_id == service.id
+
+    # Changing direction within the same line is a partition move, not a
+    # second shift, and stays allowed.
+    assert start_shift(client, service, "b_to_a")["direction"] == "b_to_a"
+
+    # After ending the shift the other line is free to start.
+    assert client.post("/api/v1/driver/end-service/").status_code == 200
+    assert start_shift(client, other_service, "a_to_b")["service_id"] == str(other_service.id)
+
+
 def test_snapshot_is_scoped_to_driver_service_and_direction(service, other_service, driver_user):
     same, _ = new_guest_client()
     opposite, _ = new_guest_client()
@@ -121,3 +149,23 @@ def test_stale_driver_is_not_visible(service, driver_user, guest):
     start_shift(driver_client(driver_user), service)
     Driver.objects.update(last_seen=timezone.now() - timedelta(minutes=5))
     assert pclient.get(f"/api/v1/services/{service.id}/drivers/").json()["results"] == []
+
+
+# --- explicit-action latency path (docs/REALTIME.md "Latency") ----------------
+
+
+def test_start_and_end_service_query_budget(area_service, driver_user, django_assert_max_num_queries):
+    """No N+1 / repeated Service loads on the critical path (the polygon is read
+    from the already-loaded Service row -- no geometry queries at all)."""
+    client = driver_client(driver_user)
+    with django_assert_max_num_queries(12):  # auth + driver + service + save + history + savepoints
+        start_shift(client, area_service, "a_to_b", lat=31.9050, lng=35.1990)
+    with django_assert_max_num_queries(8):
+        assert client.post("/api/v1/driver/end-service/").status_code == 200
+
+
+def test_latency_tracing_is_inert_by_default():
+    from common import latency
+
+    assert latency.enabled() is False
+    assert latency.current_id() is None

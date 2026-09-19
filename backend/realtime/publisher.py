@@ -14,6 +14,8 @@ from channels.layers import get_channel_layer
 from django.db import transaction
 from django.utils import timezone
 
+from common import latency
+
 logger = logging.getLogger(__name__)
 
 
@@ -40,10 +42,15 @@ def _send(group: str, message: dict):
     layer = get_channel_layer()
     if layer is None:
         return
+    action_id = message.get("event", {}).get("action_id")
+    if action_id:
+        latency.mark(f"on_commit:group_send-begin {group}", action_id)
     try:
         async_to_sync(layer.group_send)(group, message)
     except Exception:  # never fail a committed request because Redis hiccuped
         logger.exception("realtime publish failed for group %s", group)
+    if action_id:
+        latency.mark(f"on_commit:group_send-done {group}", action_id)
 
 
 def publish_event(group: str, *, topic: str, event_type: str, service_id, direction: str, data: dict, reason: str | None = None):
@@ -58,6 +65,9 @@ def publish_event(group: str, *, topic: str, event_type: str, service_id, direct
     }
     if reason:
         event["reason"] = reason
+    action_id = latency.current_id()
+    if action_id:
+        event["action_id"] = action_id  # debug-only correlation, see common/latency.py
     transaction.on_commit(lambda: _send(group, {"type": "realtime.event", "topic": topic, "event": event}))
 
 

@@ -116,6 +116,7 @@ class ServiceAdmin(GISModelAdmin):
         "is_active",
         "route_status",
         "service_area_status",
+        "area_validation_enabled",
         "corridor_validation_enabled",
         "request_ttl_min",
         "version",
@@ -165,6 +166,7 @@ class ServiceAdmin(GISModelAdmin):
                     "service_area_geom",
                     "service_area_geojson_input",
                     "service_area_geojson_preview",
+                    "area_validation_enabled",
                 )
             },
         ),

@@ -58,7 +58,7 @@ class _DriverSetupScreenState extends ConsumerState<DriverSetupScreen> {
         padding: const EdgeInsets.all(24),
         child: Column(
           children: [
-            Text(service?.displayNameAr ?? AppStrings.routeName),
+            Text(service?.displayNameAr ?? ''),
             const SizedBox(height: 16),
             TextField(
               controller: _vehicle,

@@ -50,7 +50,9 @@ class Service(models.Model):
     end_name = models.CharField("نقطة النهاية", max_length=120)
     end_name_en = models.CharField("نقطة النهاية (EN)", max_length=120, blank=True)
 
-    # PRIMARY route: the single driving centerline (رام الله <-> خربة الطيرة).
+    # PRIMARY route: this service's single driving centerline. Every service
+    # line is one row of this generic model -- there is deliberately no
+    # per-line subclass or field.
     route_geom = models.LineStringField("مسار الطريق الرئيسي (خط مركزي)", srid=4326, null=True, blank=True)
     route_source = models.CharField("مصدر المسار", max_length=16, choices=RouteSource.choices, default=RouteSource.NONE)
 
@@ -130,6 +132,15 @@ class Service(models.Model):
     min_zoom = models.FloatField("أقل تكبير", default=12.0, validators=[MinValueValidator(1), MaxValueValidator(22)])
     max_zoom = models.FloatField("أعلى تكبير", default=19.0, validators=[MinValueValidator(1), MaxValueValidator(22)])
 
+    # GENERATED, never hand-edited: the authoritative operational polygon
+    # (buffer/union of route_geom + service_area_geom, see services/geometry.py),
+    # its derived map bounds/center, and a fingerprint of the inputs it was built
+    # from. Regenerated in save() only when those inputs change; runtime just
+    # reads it. The source geometries above are never overwritten by this.
+    area_polygon = models.GeometryField("منطقة الخدمة المولّدة", srid=4326, null=True, blank=True, editable=False)
+    map_derived = models.JSONField(null=True, blank=True, editable=False)
+    area_inputs_hash = models.CharField(max_length=64, blank=True, default="", editable=False)
+
     is_active = models.BooleanField("فعّال", default=True)
     version = models.PositiveIntegerField("الإصدار", default=1, editable=False)
 
@@ -172,12 +183,26 @@ class Service(models.Model):
             raise ValidationError({"service_area_geom": "يجب أن تحتوي شبكة منطقة الخدمة على خط واحد على الأقل"})
 
     def save(self, *args, **kwargs):
+        from . import geometry
+
         if not self._state.adding:
             previous = Service.objects.filter(pk=self.pk).only(*VERSIONED_FIELDS).first()
             if previous is not None and self._versioned_values(previous) != self._versioned_values(self):
                 self.version = previous.version + 1
                 if "update_fields" in kwargs and kwargs["update_fields"] is not None:
                     kwargs["update_fields"] = set(kwargs["update_fields"]) | {"version"}
+        # The persisted polygon is rebuilt here -- and only here -- when (and
+        # only when) one of the fields it is derived from changed. Slow (seconds)
+        # but it is an operator action (import / admin / API PUT), never a live
+        # passenger/driver request.
+        if geometry.is_stale(self):
+            geometry.regenerate(self)
+            if "update_fields" in kwargs and kwargs["update_fields"] is not None:
+                kwargs["update_fields"] = set(kwargs["update_fields"]) | {
+                    "area_polygon",
+                    "map_derived",
+                    "area_inputs_hash",
+                }
         super().save(*args, **kwargs)
 
     @staticmethod

@@ -56,7 +56,7 @@ class Errors:
     def outside_service_area():
         return ApiError(
             "outside_service_area",
-            "أنت خارج منطقة الخدمة. اقترب من منطقة السيرفس المظللة على الخريطة ثم حاول مرة أخرى.",
+            "أنت خارج منطقة خدمة هذا الخط",
             status.HTTP_422_UNPROCESSABLE_ENTITY,
         )
 
@@ -80,6 +80,32 @@ class Errors:
     @staticmethod
     def driver_not_active():
         return ApiError("driver_not_active", "ابدأ السيرفس أولاً", status.HTTP_409_CONFLICT)
+
+    @staticmethod
+    def shift_active_on_other_service():
+        return ApiError(
+            "shift_active_on_other_service",
+            "أنهِ السيرفس الحالي قبل الانتقال إلى خط آخر",
+            status.HTTP_409_CONFLICT,
+        )
+
+    @staticmethod
+    def request_already_approached():
+        return ApiError("request_already_approached", "هناك سائق آخر متجه لهذا الراكب", status.HTTP_409_CONFLICT)
+
+    @staticmethod
+    def driver_already_approaching():
+        return ApiError(
+            "driver_already_approaching", "أنت متجه لراكب آخر. ألغِ التوجه أولاً", status.HTTP_409_CONFLICT
+        )
+
+    @staticmethod
+    def not_approaching_driver():
+        return ApiError("not_approaching_driver", "هذا التوجه ليس لك", status.HTTP_403_FORBIDDEN)
+
+    @staticmethod
+    def driver_location_stale():
+        return ApiError("driver_location_stale", "موقعك غير محدّث. تأكد من تشغيل الموقع ثم حاول ثانية", status.HTTP_409_CONFLICT)
 
     @staticmethod
     def driver_profile_missing():

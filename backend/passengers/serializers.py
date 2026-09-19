@@ -10,6 +10,7 @@ class DriverViewRequestSerializer(serializers.ModelSerializer):
     """A waiting passenger as drivers see it: pickup point and state, no passenger identity."""
 
     service_id = serializers.UUIDField(read_only=True)
+    approaching_driver_id = serializers.UUIDField(read_only=True, allow_null=True)
     latitude = serializers.SerializerMethodField()
     longitude = serializers.SerializerMethodField()
 
@@ -22,6 +23,8 @@ class DriverViewRequestSerializer(serializers.ModelSerializer):
             "latitude",
             "longitude",
             "status",
+            "approaching_driver_id",
+            "approaching_at",
             "expires_at",
             "created_at",
             "updated_at",

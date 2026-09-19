@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-/// Unified design tokens for the transit application (رام الله ↔ خربة الطيرة).
+/// Unified design tokens for the transit application.
 /// Optimized for sunlight legibility, high contrast, responsive desktop/mobile,
 /// and smooth, polished micro-interactions.
 class AppDesignTokens {

@@ -16,6 +16,7 @@ import '../../models/profile.dart';
 import '../../providers/map_provider.dart';
 import '../../providers/passenger_provider.dart';
 import '../../providers/service_provider.dart';
+import '../../services/location_service.dart';
 import '../../services/map/map_camera.dart';
 import '../../services/map/map_controller.dart';
 import '../../services/map/map_models.dart';
@@ -66,6 +67,22 @@ class _PassengerDashboardScreenState
         padding: routeConfig.mapPaddingPixels,
       );
     }
+  }
+
+  /// Switch to another line. An active "أنا هون" is tied to this line's
+  /// partition, so it must be cancelled first rather than silently moved or
+  /// left stranded where its drivers can no longer be seen.
+  void _changeLine() {
+    if (ref.read(passengerControllerProvider).isWaiting) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('ألغِ "أنا هون" أولاً قبل تغيير خط السيرفس.'),
+        ),
+      );
+      return;
+    }
+    ref.read(selectedServiceProvider.notifier).clear();
+    context.go(AppRoutes.service);
   }
 
   void _openDriver(MapMarkerData marker) {
@@ -259,8 +276,10 @@ class _PassengerDashboardScreenState
         loading: s.loading,
         busy: s.busy,
         waitingSince: s.myRequest?.createdAt,
+        driverComing: s.isWaiting && s.myRequest?.approachingDriverId != null,
         nearbyCount: nearby.length,
         totalSeats: nearby.fold<int>(0, (p, d) => p + d.availableSeats),
+        locating: !s.isWaiting && s.userLocation == null && s.permission == LocationPermissionUi.granted,
       );
     }));
     final service = ref.watch(selectedServiceProvider);
@@ -375,8 +394,8 @@ class _PassengerDashboardScreenState
                                     children: [
                                       Text(
                                         view.direction == Direction.aToB
-                                            ? '${service?.fromAreaAr ?? "رام الله"} ← ${service?.toAreaAr ?? "الطيرة"}'
-                                            : '${service?.toAreaAr ?? "الطيرة"} ← ${service?.fromAreaAr ?? "رام الله"}',
+                                            ? '${service?.fromAreaAr ?? ""} ← ${service?.displayToAreaAr ?? ""}'
+                                            : '${service?.displayToAreaAr ?? ""} ← ${service?.fromAreaAr ?? ""}',
                                         style: const TextStyle(
                                           fontSize: 13,
                                           fontWeight: FontWeight.bold,
@@ -390,7 +409,7 @@ class _PassengerDashboardScreenState
                                     ],
                                   ),
                                   Text(
-                                    service?.displayNameAr ?? 'رام الله ↔ خربة الطيرة',
+                                    service?.displayNameAr ?? '',
                                     style: const TextStyle(
                                       fontSize: 11,
                                       color: AppDesignTokens.textSecondary,
@@ -401,6 +420,15 @@ class _PassengerDashboardScreenState
                               ),
                             ),
                           ),
+                        ),
+
+                        // Change line
+                        IconButton(
+                          tooltip: 'تغيير خط السيرفس',
+                          visualDensity: VisualDensity.compact,
+                          icon: const Icon(Icons.alt_route_rounded,
+                              color: AppDesignTokens.textSecondary, size: 20),
+                          onPressed: _changeLine,
                         ),
 
                         // Role switch
@@ -465,7 +493,13 @@ class _PassengerDashboardScreenState
                       borderRadius: AppDesignTokens.br24,
                       border: Border.all(color: AppDesignTokens.border),
                     ),
-                    child: _buildBottomCardContent(view.isWaiting, view.loading || view.busy, view.waitingSince),
+                    child: _buildBottomCardContent(
+                      view.isWaiting,
+                      view.driverComing,
+                      view.loading || view.busy,
+                      view.waitingSince,
+                      view.locating,
+                    ),
                   ),
                 ),
               ),
@@ -478,8 +512,10 @@ class _PassengerDashboardScreenState
 
   Widget _buildBottomCardContent(
     bool isWaiting,
+    bool driverComing,
     bool busy,
     DateTime? waitingSince,
+    bool locating,
   ) {
     // Active presence: visible to drivers.
     if (isWaiting) {
@@ -494,21 +530,33 @@ class _PassengerDashboardScreenState
                   Container(
                     width: 10,
                     height: 10,
-                    decoration: const BoxDecoration(
-                      color: AppDesignTokens.waiting,
+                    decoration: BoxDecoration(
+                      color: driverComing ? AppDesignTokens.acknowledged : AppDesignTokens.waiting,
                       shape: BoxShape.circle,
                     ),
                   ),
                   const SizedBox(width: 8),
-                  const Text(
-                    'أنت ظاهر للسائقين الآن',
-                    key: ValueKey('passenger-visible'),
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w800,
-                      color: AppDesignTokens.textPrimary,
-                    ),
-                  ),
+                  // "أنا جاي": server-confirmed via the realtime update of this
+                  // very request; falls back to the waiting text on release.
+                  driverComing
+                      ? const Text(
+                          'سائق جايك',
+                          key: ValueKey('passenger-driver-coming'),
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w800,
+                            color: AppDesignTokens.acknowledged,
+                          ),
+                        )
+                      : const Text(
+                          'أنت ظاهر للسائقين الآن — بانتظار سائق',
+                          key: ValueKey('passenger-visible'),
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w800,
+                            color: AppDesignTokens.textPrimary,
+                          ),
+                        ),
                 ],
               ),
               WaitingTimerText(
@@ -570,8 +618,8 @@ class _PassengerDashboardScreenState
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
-                children: const [
-                  Text(
+                children: [
+                  const Text(
                     'جاهز للسيرفس؟',
                     style: TextStyle(
                       fontSize: 16,
@@ -580,8 +628,12 @@ class _PassengerDashboardScreenState
                     ),
                   ),
                   Text(
-                    'اضغط أدناه لمشاركة موقعك مع السائقين',
-                    style: TextStyle(
+                    // Never claims a location before a real GPS fix exists --
+                    // see passengerMarkersProvider and docs/MAPS_AND_GEO.md
+                    // "Mobile startup".
+                    locating ? 'جاري تحديد موقعك...' : 'اضغط أدناه لمشاركة موقعك مع السائقين',
+                    key: locating ? const ValueKey('locating-indicator') : null,
+                    style: const TextStyle(
                       fontSize: 12,
                       color: AppDesignTokens.textSecondary,
                     ),

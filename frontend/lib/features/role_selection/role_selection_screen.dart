@@ -39,7 +39,12 @@ class _RoleSelectionScreenState extends ConsumerState<RoleSelectionScreen> {
     try {
       await ref.read(sessionProvider.notifier).ensurePassengerSession();
       await _ensureRouteLoaded();
-      if (mounted) context.go(AppRoutes.passenger);
+      // With more than one line open, the passenger picks the line (and its
+      // direction) before any map is shown -- see SelectedServiceNotifier.
+      final target = ref.read(selectedServiceProvider) == null
+          ? AppRoutes.service
+          : AppRoutes.passenger;
+      if (mounted) context.go(target);
     } catch (e) {
       setState(() {
         _error =
@@ -62,7 +67,10 @@ class _RoleSelectionScreenState extends ConsumerState<RoleSelectionScreen> {
       await _ensureRouteLoaded();
       final session = ref.read(sessionProvider);
       if (session.isDriver && session.isAuthenticated) {
-        if (mounted) context.go(AppRoutes.driver);
+        final target = ref.read(selectedServiceProvider) == null
+            ? AppRoutes.service
+            : AppRoutes.driver;
+        if (mounted) context.go(target);
         return;
       }
       if (mounted) context.go(AppRoutes.login);
@@ -120,8 +128,10 @@ class _RoleSelectionScreenState extends ConsumerState<RoleSelectionScreen> {
                           color: AppDesignTokens.primaryTealDark,
                         ),
                         SizedBox(width: 6),
+                        // The role is chosen before the line, so this names
+                        // no line: see SelectedServiceNotifier.
                         Text(
-                          'رام الله ↔ خربة الطيرة',
+                          'خطوط السيرفس',
                           style: TextStyle(
                             fontSize: 13,
                             fontWeight: FontWeight.w700,

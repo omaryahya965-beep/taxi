@@ -41,6 +41,36 @@ def test_out_of_area_passenger_is_rejected_not_published(area_service):
     assert not PassengerRequest.objects.exists()
 
 
+# --- out-of-area driver ------------------------------------------------------
+
+
+def test_driver_starting_outside_the_area_is_rejected(area_service, driver_user):
+    """Same gate as the passenger side: once a service's polygon is visually
+    confirmed (area_validation_enabled), starting a shift outside it fails
+    outright instead of silently succeeding while invisible to everyone."""
+    area_service.area_validation_enabled = True
+    area_service.save()
+    client = driver_client(driver_user)
+    response = client.post(
+        "/api/v1/driver/start-service/",
+        {"service_id": str(area_service.id), "direction": "a_to_b", "latitude": 31.9400, "longitude": 35.2400},
+        format="json",
+    )
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "outside_service_area"
+    driver = Driver.objects.get(user=driver_user)
+    assert not driver.is_on_shift
+
+
+def test_driver_starting_outside_the_area_is_allowed_while_flag_is_off(area_service, driver_user):
+    """area_validation_enabled defaults False (e.g. a brand-new line awaiting
+    visual confirmation): the driver still starts, but stays invisible to
+    passengers via the unconditional polygon filter on the fleet query --
+    see test_driver_leaving_the_area_... below."""
+    body = start_shift(driver_client(driver_user), area_service, lat=31.9400, lng=35.2400)
+    assert body["status"] == "online"
+
+
 # --- driver leaving the service area --------------------------------------
 
 

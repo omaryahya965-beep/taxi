@@ -98,6 +98,17 @@ class PassengerRequest(models.Model):
     location = models.PointField(srid=4326)
     status = models.CharField(max_length=16, choices=RequestStatus.choices, default=RequestStatus.WAITING)
 
+    # "أنا جاي": a lightweight, manual intent signal -- NOT a dispatch lifecycle
+    # (the request is still just WAITING/CANCELLED/EXPIRED). It means "this
+    # driver has declared they are heading to this passenger". At most one driver
+    # per passenger (enforced under a row lock in lifecycle.approach_request) and
+    # at most one passenger per driver (partial unique index below). Cleared
+    # whenever the request ends or the driver stops being a valid approacher.
+    approaching_driver = models.ForeignKey(
+        "drivers.Driver", null=True, blank=True, on_delete=models.SET_NULL, related_name="approaching_requests"
+    )
+    approaching_at = models.DateTimeField(null=True, blank=True)
+
     cancelled_at = models.DateTimeField(null=True, blank=True)
     expired_at = models.DateTimeField(null=True, blank=True)
 
@@ -117,6 +128,12 @@ class PassengerRequest(models.Model):
                 fields=["passenger", "service", "direction"],
                 condition=models.Q(status="waiting"),
                 name="uniq_active_request_per_passenger_partition",
+            ),
+            # A driver can be heading to only one waiting passenger at a time.
+            models.UniqueConstraint(
+                fields=["approaching_driver"],
+                condition=models.Q(status="waiting", approaching_driver__isnull=False),
+                name="uniq_driver_approaching_one_waiting_request",
             ),
             models.CheckConstraint(condition=models.Q(status__in=RequestStatus.values), name="request_status_valid"),
             models.CheckConstraint(condition=models.Q(direction__in=Direction.values), name="request_direction_valid"),

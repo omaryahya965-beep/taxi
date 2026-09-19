@@ -4,9 +4,12 @@ Snapshot, not history. Update this file after any substantial change instead
 of appending to it forever — if a section grows stale, rewrite it, don't
 accrete.
 
-_Last updated: 2026-09-18 (major product simplification: dispatch/offer/
-pickup-navigation removed; presence-only live map; realtime latency
-manually verified end-to-end)._
+_Last updated: 2026-09-19 (final stabilization pass: Batn al-Hawa's
+`service_area_width_m` tuned 300 m → 200 m and its polygon/bounds
+recomputed and re-verified; dev-GPS diagnostics strengthened after tracing a
+real Chrome/Edge same-position report to stale `flutter run` processes, not
+a code bug; full architecture/isolation/mobile-performance review found
+already-correct)._
 
 ## What currently works (verified, not just implemented)
 
@@ -24,9 +27,41 @@ manually verified end-to-end)._
   camera framing + soft pan constraint, PostGIS eligibility filtering, and
   `outside_service_area` request validation all derived from one polygon
   (`MAPS_AND_GEO.md`).
-* Real route geometry for the Ramallah ↔ Khirbat al-Tira service, built from
-  77 verified waypoints via OSRM (334-point `route_geom`, shown as static
-  visual context only), plus a 34-street traced service-area network.
+* **Two independent service lines**, each one a plain `Service` row with its
+  own geometry — no per-line code exists anywhere:
+
+  | | `ramallah-khirbat-al-tira` | `ramallah-batn-al-hawa` |
+  |---|---|---|
+  | Arabic name | رام الله - خربة الطيرة | رام الله - بطن الهوى |
+  | `route_geom` | 334 points (OSRM-built from 77 verified waypoints) | 78 points (supplied LineString, imported verbatim) |
+  | `service_area_geom` | 34 streets | 24 streets |
+  | `service_area_width_m` / `map_padding_m` | 200 / 250 | **200** / 150 (tuned down from the 300 default on 2026-09-19) |
+  | `office_point` | 31.9054637, 35.2018951 | 31.902251, 35.203253 |
+  | `area_validation_enabled` | True | **True** |
+  | derived polygon | 182 pts, ~2.94 km² | **131 pts, ~1.91 km²** (was 114 pts, ~2.60 km² at the old 300 m width) |
+  | bounds (sw → ne) | 31.90111/35.16889 → 31.92601/35.20746 | 31.89528/35.18051 → 31.91061/35.20674 |
+  | `version` | 5 | **5** (bumped from 4 by the width change) |
+
+  Both routes are static visual context only. The two geometries never mix:
+  each line's bubble, mask, bounds, polygon validation, passengers, drivers
+  and realtime partition come from its own `Service` row.
+* Line selection: "اختر خط السيرفس" is shown before any map whenever more
+  than one line is active, and it also chooses the direction. A passenger
+  with an active "أنا هون" must cancel before switching lines; a driver on
+  shift must "إنهاء السيرفس" first — and the server enforces the driver rule
+  independently (`shift_active_on_other_service`, HTTP 409), so the app is
+  not the only thing stopping a driver being live on two lines at once.
+  Switching lines unsubscribes the old realtime partition and drops the old
+  markers and static geometry before the new line loads.
+* "أنا جاي" (driver is coming): a driver taps a waiting passenger and presses
+  "أنا جاي"; the passenger sees "سائق جايك" and that driver's marker badged
+  "جايك"; other drivers see "سائق متجه إليه" and cannot claim; the owner can
+  "إلغاء التوجه". First driver wins (row locks + unique index), one passenger
+  per driver, auto-cleared on passenger cancel/expiry, end-service, partition
+  change, stale sweep and leaving the area. Details in `REALTIME.md`. Live
+  smoke on the dev server: claim -> passenger WebSocket ~56 ms; conflict /
+  non-owner cancel / release all behave as specified. **Not yet manually run
+  end to end on real clients** (steps in the task hand-off).
 * Realtime latency: explicit actions ("أنا هون", "إلغاء", "ابدأ السيرفس",
   "إنهاء السيرفس", location updates) publish their WebSocket event
   synchronously on DB commit (`transaction.on_commit`), never waiting on the
@@ -39,15 +74,36 @@ manually verified end-to-end)._
   immediately, "أنا هون" made the passenger appear on matching driver maps
   nearly immediately, and "إلغاء" removed it nearly immediately — all
   without a manual refresh, scheduler wait, or heartbeat delay.
+* Mobile (Android) map performance: the outside-area mask, service-area
+  bubble, route polyline, and office marker are built once and reused as the
+  same widget instance across unrelated rebuilds (GPS ticks, realtime marker
+  deltas), rather than reconstructed every build — this was the dominant
+  cause of pan/zoom jank, since a fresh layer widget silently cleared
+  flutter_map's own per-zoom simplification cache every time. See
+  `docs/MAPS_AND_GEO.md` "Mobile performance". Covered by
+  `frontend/test/map_layer_stability_test.dart`.
+* Mobile startup fixes: the passenger's self-location marker is never
+  rendered from the service-center fallback — only from a real, fresh GPS
+  fix (`session.userLocation`, never `mapOrigin`) — and the camera
+  never auto-follows GPS (first frame is framed via `initialCameraFit`;
+  the first-fix recenter was removed). `PassengerController._hydrate` now
+  starts the driver-fleet listener, "my request" channel, and GPS
+  permission/fix concurrently instead of serially behind an unrelated REST
+  call. See `docs/MAPS_AND_GEO.md` "Mobile startup". Covered by
+  `frontend/test/mobile_startup_test.dart`. **Not yet manually verified on
+  an Android device** — see "Known issues" below.
 
-## Feature flags (live service: `ramallah-khirbat-al-tira`)
+## Feature flags
 
-| Flag | Value | Notes |
-|---|---|---|
-| `Service.area_validation_enabled` | **True** | enabled after visual confirmation of the service-area bubble |
-| `Service.corridor_validation_enabled` | **False** | intentionally off; independent of the area flag |
-| `Service.route_verified` | True | |
-| `DRIVER_SELF_REGISTRATION` | False (default) | operators provision drivers |
+Flags are **per service**, so a new line never inherits another line's
+validation state.
+
+| Flag | `ramallah-khirbat-al-tira` | `ramallah-batn-al-hawa` | Notes |
+|---|---|---|---|
+| `Service.area_validation_enabled` | **True** | **True** | enabled for Batn al-Hawa on 2026-09-19 after confirming numerically (every one of its 78 route points and 161 network points covered by its own polygon; a single valid `Polygon` at the expected extent) that its polygon corresponds to the imported 24-line network; re-confirmed after the 300→200 m width tune the same day. Gates both "أنا هون" and "ابدأ السيرفس" — see `MAPS_AND_GEO.md` |
+| `Service.corridor_validation_enabled` | **False** | **False** | intentionally off; independent of the area flag |
+| `Service.route_verified` | True | False | |
+| `DRIVER_SELF_REGISTRATION` | False (default) | — (global) | operators provision drivers |
 
 Check live values with `manage.py shell` — don't trust this table blindly if
 it's been a while; these are meant to be flipped deliberately, so re-verify
@@ -57,8 +113,8 @@ before relying on them for a decision.
 
 | Suite | Count | Command |
 |---|---|---|
-| Backend (`pytest`) | **110 passed** | includes `test_presence.py`, `test_realtime_latency.py`, `test_location_privacy.py`, `test_websocket.py`, `test_service_area.py`, `test_driver_flow.py`, etc. |
-| Flutter (`flutter test`) | **95 passed** | `flutter analyze`: 0 issues; includes `realtime_latency_test.dart` (keyed-store immediacy) |
+| Backend (`pytest`) | **145 passed** | includes `test_presence.py` (now also the driver-side `outside_service_area` gate on "ابدأ السيرفس"), `test_realtime_latency.py`, `test_location_privacy.py`, `test_websocket.py`, `test_service_area.py`, `test_approach.py` (claim rules, races, cleanup, realtime), `test_persisted_geometry.py` (persisted polygon, regeneration triggers, cache flush, not-ready fail-safe), `test_driver_flow.py` (one-shift-per-driver rule across services), etc. |
+| Flutter (`flutter test`) | **132 passed** | `flutter analyze`: 0 issues; includes `realtime_latency_test.dart` (keyed-store immediacy), `map_layer_stability_test.dart` (mobile pan/zoom perf guard), `mobile_startup_test.dart` (no fake location marker), `approach_test.dart` (claim state/markers/action UI), `action_latency_path_test.dart` (start reuses fresh fix, end request-first), `marker_scalability_test.dart` (50/100/250/500 markers, bursts, one-update rebuild scope), `multi_service_test.dart` (line isolation, selection, shift follows the selected line) |
 
 Re-run both after any backend or Flutter change — do not assume these
 numbers still hold once code has moved.
@@ -80,7 +136,93 @@ dev-only code path — the GPS override is entirely client-side and compile-time
 * Postgres/Redis for the portable devstack must be started manually every
   session; nothing auto-starts them, and a `runserver` process will hang
   (not error) if the DB port isn't actually listening.
-* No outstanding known functional bugs at time of writing. Live manual
+* The mobile startup fixes (fake self-location marker, one-time
+  auto-center, `_hydrate` concurrency) above are covered by unit/widget
+  tests but have **not yet been manually verified on an Android emulator or
+  physical device** — the "first ~7 seconds of pan jank" report that
+  motivated the concurrency fix was diagnosed by code inspection
+  (`[MAP-STARTUP]`/`[GPS-STARTUP]` timing logs), not by on-device profiling.
+  Confirm with the manual test steps in `docs/MAPS_AND_GEO.md` "Mobile
+  startup" before considering this closed.
+* `ramallah-batn-al-hawa`'s `service_area_width_m` was tuned from the 300 m
+  field default down to 200 m on 2026-09-19 (data change only — no source
+  LineStrings touched, no migration). Numerically re-confirmed at the new
+  width: single valid `Polygon`, 131 outer-ring points, ~1.91 km² (down from
+  114 pts / ~2.60 km² at 300 m), all 78 route points and 161 network points
+  still covered, office point still covered, `version` bumped 4→5. **Still
+  not yet visually confirmed in the app** — the numeric check proves the
+  polygon is geometrically correct for the supplied network at this width,
+  not that 200 m reads well on screen. If it still looks off once viewed,
+  tune again for this service only (never Tira's) and re-verify the same way.
+* The two-line flows (selection screen, switching lines, passenger blocked
+  while waiting, driver blocked while on shift) are covered by automated
+  tests but have **not yet been manually verified end-to-end** with two
+  clients on two different lines.
+* Mobile map smoothness was re-inspected against `osm_map_view.dart`
+  specifically (polygon/mask repaint, polyline rendering, marker rebuilds,
+  dashboard-driven rebuilds, first-snapshot batching) with no new code
+  change: static layer caching, marker widget caching, and one-emit-per-
+  snapshot batching (`SnapshotDeltaSync._resync`) already cover every one of
+  those areas. No further evidence-based optimization was found; the
+  on-device Android verification note above still stands.
+* **Chrome/Edge dev-GPS "both drivers at the same position" traced and
+  fixed (2026-09-19).** The override mechanism itself was proven correct end
+  to end — a `flutter build web --debug` compiled twice with different
+  `DEV_DRIVER_LAT/LNG` embeds each build's own coordinate and no other
+  (verified by grepping the compiled `main.dart.js`) — and the real
+  `Driver.location` history in the dev DB showed the actual cause: two test
+  driver accounts (`driver1`/`driver2`) each carry both documented Tira
+  override coordinates at different past times, then converge on the exact
+  same non-override coordinate seconds apart, the signature of real
+  browser/OS geolocation (identical on one physical machine) taking over
+  because the dev override was not actually active in one or both sessions
+  — almost certainly a `flutter run` process that was hot-reloaded/restarted
+  with new `--dart-define` values instead of fully stopped and relaunched
+  (dart-defines are fixed at initial compile and cannot change via `r`/`R`).
+  No code bug existed; the fix is stronger, unmissable diagnostics: a fixed-
+  shape `[DEV-GPS] ACTIVE lat=... lng=...` / `[DEV-GPS] INACTIVE (real GPS)`
+  line at resolution, and a `[DEV-GPS] POST driver/location lat=... lng=...`
+  line at the start-service call (previously only the background/heartbeat
+  write had one) — see `DEV_TESTING.md`. Two fresh `flutter run` processes
+  with the documented commands have not yet been re-run manually to confirm
+  the diagnostics surface a real mismatch immediately; do that before
+  considering this fully closed.
+* **Android map tile-loading pass (2026-09-19), code-evidence only —
+  nothing measured on a physical device (only an x86 emulator was
+  attached).** Changed: Impeller opt-out removed from `AndroidManifest.xml`;
+  tile URL → `tile.openstreetmap.org` (was the `.de` mirror + `.fr`
+  fallback); `abortObsoleteRequests` back to default true (was false);
+  `panBuffer` 2→1, `keepBuffer` 4→default 2; explicit `retinaMode: false`;
+  mask ring shrunk from ±85° to bounds ±1°; redundant nested
+  `RepaintBoundary` removed. flutter_map is 8.3.2, so built-in persistent
+  tile caching is active (default provider, not overridden). Profile APK
+  builds; analyze/tests pass. **Still to do on a physical phone** (`flutter
+  run --profile -d <id>` + DevTools): confirm Impeller renders the mask/route
+  correctly, compare `panBuffer` 1 vs 0, and check cold vs cached tile
+  latency — if tile responses stay slow while frame times are good, tile
+  network latency is the limit and the next step is a production tile
+  provider or self-hosted tiles (not done here).
+* **Live-marker scalability reviewed (2026-09-19)**: one update rebuilds only
+  the marker layer; bursts coalesce into one build; see `MAPS_AND_GEO.md`
+  "Live-marker scalability" for measured numbers and what was deliberately
+  not added. **Not yet measured on a physical Android device** -- use the
+  `DEV_SYNTHETIC_MARKERS` profile run described there.
+* **Explicit-action latency (2026-09-19)**: publish path measured fast
+  (start ~12-14 ms, end ~8-11 ms server-side); the 1-2 s came from a cold
+  service-polygon computation (5-6 s, lazily cached -- now a persisted artifact, see `MAPS_AND_GEO.md`), a fresh GPS
+  fix per tap, and end-service awaiting a report POST first -- all fixed, see
+  `REALTIME.md`. **Not yet measured on a physical phone**: run both apps with
+  `DEV_LATENCY_LOGS=true` (see `DEV_TESTING.md`) to split GPS / network /
+  WebSocket / render on real hardware and Wi-Fi.
+* A full architecture/algorithm review (generic multi-service structure,
+  service isolation, service-switch cleanup, realtime keyed-store algorithm,
+  mobile rendering pipeline) found the existing implementation already
+  correct against every item checked — see `MAPS_AND_GEO.md` and
+  `ARCHITECTURE.md`, both updated where a claim needed re-verifying rather
+  than just re-asserting. One stale comment (`services/models.py` referring
+  to `route_geom` as if only the Tira line used it) was corrected; no other
+  dead code, duplicate state, or stale single-service assumption was found.
+* No other outstanding known functional bugs at time of writing. Live manual
   multi-client realtime E2E (driver presence start/end, passenger presence
   "أنا هون"/"إلغاء") has been verified — see "What currently works" above.
   If you find a new issue, add it here with enough detail for the next agent
@@ -130,8 +272,25 @@ Summary:
 * All new migrations have been applied and verified on the local dev
   database; `manage.py makemigrations --check` reports no further changes.
 
+## Adding another line
+
+No code change is required, and none should be written. Drop the line's two
+GeoJSON files into `backend/services/route_data/`, add an entry to
+`route_data/services.json`, then:
+
+```
+manage.py seed_services --service <slug>
+manage.py import_route_geojson --service <slug> --file <...route.geojson>
+manage.py import_service_area_geojson --service <slug> --file <...service_area.geojson> --office-from-point
+```
+
+The line then appears in `GET /api/v1/services/`, in Django Admin, and in
+the app's selection screen by itself (the import commands leave its polygon generated and ready). Leave `area_validation_enabled` False
+until its own bubble has been confirmed visually.
+
 ## Uncommitted work
 
-As of this snapshot the full presence-only cleanup (schema drop + dead-code
-removal described above) is uncommitted in the working tree. Run
-`git status` before assuming the working tree matches the last commit.
+As of this snapshot the presence-only cleanup (schema drop + dead-code
+removal described above) and the multi-service work are uncommitted in the
+working tree. Run `git status` before assuming the working tree matches the
+last commit.

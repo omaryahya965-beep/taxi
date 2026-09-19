@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -25,17 +27,29 @@ class ServiceSelectionScreen extends ConsumerWidget {
     ServiceRoute route,
     Direction direction,
   ) async {
-    await ref.read(selectedServiceProvider.notifier).select(route);
+    // The direction travels with the line: on a line change the controllers
+    // tear down the old line and re-hydrate on this exact partition, so
+    // setting it separately afterwards would race with that reset.
+    final previousId = ref.read(selectedServiceProvider)?.id;
+    await ref
+        .read(selectedServiceProvider.notifier)
+        .select(route, direction: direction);
     if (!context.mounted) return;
 
     final role = ref.read(sessionProvider).profile?.role;
-    if (role == AppRole.driver) {
-      ref.read(driverControllerProvider.notifier).setDirection(direction);
-      context.go(AppRoutes.driver);
-    } else {
-      ref.read(passengerControllerProvider.notifier).setDirection(direction);
-      context.go(AppRoutes.passenger);
+    final isDriver = role == AppRole.driver;
+    if (previousId == route.id) {
+      // Same line, only the direction changed: no controller reset happened,
+      // so the partition still has to be switched explicitly.
+      if (isDriver) {
+        unawaited(
+          ref.read(driverControllerProvider.notifier).setDirection(direction),
+        );
+      } else {
+        ref.read(passengerControllerProvider.notifier).setDirection(direction);
+      }
     }
+    context.go(isDriver ? AppRoutes.driver : AppRoutes.passenger);
   }
 
   @override

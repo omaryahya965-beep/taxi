@@ -4,9 +4,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/theme/app_colors.dart';
 import '../core/utils/validators.dart';
 import '../models/enums.dart';
+import '../services/dev/synthetic_markers.dart';
 import '../services/map/map_models.dart';
 import 'driver_provider.dart';
 import 'passenger_provider.dart';
+import 'service_provider.dart';
 
 /// Distance under which the live GPS dot is hidden behind the pickup marker,
 /// so a passenger standing at their pickup point sees a single marker.
@@ -15,7 +17,14 @@ const double _duplicateMarkerMeters = 15.0;
 final passengerMarkersProvider = Provider<MarkerList>((ref) {
   final session = ref.watch(passengerControllerProvider);
   final markers = <MapMarkerData>[];
-  final loc = session.mapOrigin;
+  // The self-location marker must only ever reflect a real, fresh GPS fix --
+  // never `mapOrigin`, which deliberately falls back to the service's center
+  // when GPS isn't known yet (that fallback exists only for camera framing
+  // and the "nearby drivers" radius, not for a marker claiming "this is
+  // you"). Showing a marker at the service center before the first fix
+  // arrives, then jumping it to the real position, is exactly the fake-
+  // location bug this avoids -- see docs/MAPS_AND_GEO.md "Mobile startup".
+  final loc = session.userLocation;
   final req = session.myRequest;
 
   final userMarker = loc == null
@@ -52,6 +61,8 @@ final passengerMarkersProvider = Provider<MarkerList>((ref) {
   } else if (userMarker != null) {
     markers.add(userMarker);
   }
+  // The driver who declared "أنا جاي" for this passenger is drawn distinctly.
+  final comingDriverId = req != null && req.isActive ? req.approachingDriverId : null;
   for (final d in session.nearbyDrivers) {
     if (d.latitude == null || d.longitude == null) continue;
     markers.add(
@@ -63,14 +74,20 @@ final passengerMarkersProvider = Provider<MarkerList>((ref) {
         status: d.status.value,
         subtitle: '${d.availableSeats}',
         heading: d.heading,
+        badge: d.id == comingDriverId ? MarkerBadge.coming : null,
       ),
     );
   }
+  // DEV/PROFILE ONLY (compile-time define; folds away otherwise).
+  if (syntheticMarkersEnabled) markers.addAll(ref.watch(syntheticMarkersProvider));
   return MarkerList(markers);
 });
 
 final driverMarkersProvider = Provider<MarkerList>((ref) {
   final session = ref.watch(driverControllerProvider);
+  // Endpoint names come from the selected line itself, so a passenger marker
+  // on any line reads correctly without this file knowing any line's name.
+  final service = ref.watch(selectedServiceProvider);
   final markers = <MapMarkerData>[];
   final me = session.driver;
   final gps = session.liveGps;
@@ -92,9 +109,17 @@ final driverMarkersProvider = Provider<MarkerList>((ref) {
   // is no assignment/ownership concept in the presence-only product.
   for (final r in session.waiting) {
     if (!r.hasLocation) continue;
+    final approaching = r.approachingDriverId;
+    final badge = approaching == null
+        ? null
+        : (approaching == me?.id ? MarkerBadge.mine : MarkerBadge.claimed);
+    final toName = service?.displayToAreaAr ?? '';
+    final fromName = service?.fromAreaAr ?? '';
     final dirText = r.direction == Direction.aToB
-        ? 'إلى الطيرة'
-        : (r.direction == Direction.bToA ? 'إلى رام الله' : '');
+        ? (toName.isEmpty ? '' : 'إلى $toName')
+        : (r.direction == Direction.bToA
+            ? (fromName.isEmpty ? '' : 'إلى $fromName')
+            : '');
     markers.add(
       MapMarkerData(
         id: r.id,
@@ -102,9 +127,12 @@ final driverMarkersProvider = Provider<MarkerList>((ref) {
         kind: MapMarkerKind.passengerWaiting,
         title: AppStringsLocal.waitingPassenger,
         subtitle: dirText.isNotEmpty ? dirText : null,
+        badge: badge,
       ),
     );
   }
+  // DEV/PROFILE ONLY (compile-time define; folds away otherwise).
+  if (syntheticMarkersEnabled) markers.addAll(ref.watch(syntheticMarkersProvider));
   return MarkerList(markers);
 });
 

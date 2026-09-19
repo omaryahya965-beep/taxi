@@ -6,6 +6,7 @@ import 'package:flutter_map/flutter_map.dart' as fm;
 import 'package:latlong2/latlong.dart';
 
 import '../../core/theme/design_tokens.dart';
+import '../../core/utils/dev_log.dart';
 import '../../models/route_config.dart';
 import 'map_camera.dart';
 import 'map_controller.dart';
@@ -57,15 +58,40 @@ const Color _serviceRouteColor = Color(0xCC0F766E);
 /// stay faintly visible for geographic context.
 const Color _outsideAreaMaskColor = Color(0xB2F5F7FA);
 
-/// One ring comfortably covering the whole world at any pan or zoom, used as
-/// the outer boundary of the outside-area mask (the service area is punched
-/// out of it as a hole). Never touches tile data -- purely a drawn overlay.
-const List<LatLng> _worldMaskRing = [
-  LatLng(-85, -180),
-  LatLng(-85, 180),
-  LatLng(85, 180),
-  LatLng(85, -180),
-];
+/// How far (degrees, ~110 km) the outside-area mask extends past the service
+/// bounds. The camera is held near those bounds (containCenter) and the
+/// widest viewport at min zoom spans well under 0.2 degrees, so this is
+/// visually indistinguishable from "the whole world" while keeping every
+/// coordinate small: a ±85 degree ring projects to ~1e8 px at zoom 19, which
+/// costs precision and path tessellation for no visible benefit.
+const double _maskMarginDegrees = 1.0;
+
+/// Outer boundary of the outside-area mask (the service area is punched out
+/// of it as a hole). Never touches tile data -- purely a drawn overlay, and
+/// display-only: validation and eligibility never see it.
+List<LatLng> _maskRing(RouteConfig? route, List<List<LatLng>> holes) {
+  double south = 90, north = -90, west = 180, east = -180;
+  final b = route?.bounds;
+  if (b != null) {
+    south = b.swLat;
+    north = b.neLat;
+    west = b.swLng;
+    east = b.neLng;
+  }
+  for (final hole in holes) {
+    for (final p in hole) {
+      if (p.latitude < south) south = p.latitude;
+      if (p.latitude > north) north = p.latitude;
+      if (p.longitude < west) west = p.longitude;
+      if (p.longitude > east) east = p.longitude;
+    }
+  }
+  final s = (south - _maskMarginDegrees).clamp(-85.0, 85.0);
+  final n = (north + _maskMarginDegrees).clamp(-85.0, 85.0);
+  final w = (west - _maskMarginDegrees).clamp(-180.0, 180.0);
+  final e = (east + _maskMarginDegrees).clamp(-180.0, 180.0);
+  return [LatLng(s, w), LatLng(s, e), LatLng(n, e), LatLng(n, w)];
+}
 
 class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
   final fm.MapController _map = fm.MapController();
@@ -74,15 +100,68 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
   Timer? _cameraIdleTimer;
   bool _mapReady = false;
 
+  /// True once the service framing is part of the map's very first frame
+  /// (`initialCameraFit`), so `onMapReady` must not move the camera again.
+  late final bool _framedAtCreation = widget.routeConfig?.bounds != null;
+
+  // Built once and never replaced, so the provider (and the one long-lived
+  // HTTP client it owns, which keeps tile connections alive) survives every
+  // rebuild; flutter_map disposes it with the TileLayer. Defaults are kept on
+  // purpose: persistent on-disk caching (BuiltInMapCachingProvider, honours
+  // HTTP cache headers) and abortObsoleteRequests (tiles left behind by a
+  // fast pan/zoom stop downloading instead of queueing in front of the tiles
+  // now on screen). See docs/MAPS_AND_GEO.md "Mobile performance".
+  late final fm.TileProvider _tileProvider = fm.NetworkTileProvider();
+  late final Widget _tileLayer = fm.TileLayer(
+    // The official OSM standard layer over HTTPS: no {r} template, hence no
+    // retina emulation (retinaMode false = one request per tile, not four),
+    // and no fallbackUrl (it would only bypass the cache for a mirror).
+    urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+    userAgentPackageName: 'ps.servicemap.service_map',
+    maxNativeZoom: 19,
+    retinaMode: false,
+    // One ring of neighbours around the viewport, no more: a wider buffer
+    // queues requests for tiles nobody is looking at ahead of visible ones.
+    panBuffer: 1,
+    tileProvider: _tileProvider,
+    tileDisplay: const fm.TileDisplay.instantaneous(),
+  );
+
+  // Static geometry layers, rebuilt only in `_refreshServiceLayers` (i.e. only
+  // when RouteConfig actually changes) and reused as-is on every other
+  // OsmLiveMapView.build() -- GPS ticks, realtime marker deltas, zoom-step
+  // marker re-clustering. Passing the *same* widget instance back lets
+  // Flutter's element diffing short-circuit entirely (`oldWidget == newWidget`
+  // is trivially true for an identical object), which also protects
+  // flutter_map's own per-layer projection/simplification cache: that cache
+  // is cleared in `didUpdateWidget`, which only fires when the widget
+  // instance is actually replaced. Without this, every unrelated rebuild
+  // would silently force full re-simplification of the (potentially
+  // hundred-plus-point) service-area/mask/route geometry, which is the
+  // dominant cost behind pan/zoom jank on Android.
   RouteConfig? _routeSource;
-  List<fm.Polyline> _servicePolylines = const [];
-  List<fm.Polygon> _areaPolygons = const [];
-  List<fm.Polygon> _outsideMask = const [];
-  List<fm.Marker> _officeMarkers = const [];
+  Widget? _outsideMaskLayer;
+  Widget? _areaPolygonLayer;
+  Widget? _servicePolylineLayer;
+  Widget? _officeMarkerLayer;
 
   List<MapMarkerData>? _markerSource;
   double? _markerZoomStep;
   List<fm.Marker> _builtMarkers = const [];
+
+  // Per-marker widget cache, keyed by marker id. A single realtime delta (one
+  // driver's GPS tick, one passenger's presence update) replaces the whole
+  // `widget.markers` list, which by itself would force `_mapMarkers()` to
+  // reconstruct every marker's widget -- and since flutter_map's MarkerLayer
+  // matches children by `Marker.key` (our marker id) across rebuilds, a
+  // *different* child instance for an unchanged marker is exactly what makes
+  // Flutter repaint it (BoxShadow included) even though nothing about it
+  // changed. Reusing the previous `fm.Marker` instance for any marker whose
+  // `MapMarkerData` compares equal keeps that marker's element/render object
+  // untouched, so only the marker(s) that actually moved get repainted. See
+  // docs/MAPS_AND_GEO.md "Mobile performance".
+  final Map<String, MapMarkerData> _markerDataCache = {};
+  final Map<String, fm.Marker> _markerWidgetCache = {};
 
   LatLng get _initialCenter {
     final c = widget.routeConfig?.center;
@@ -110,6 +189,17 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
     );
   }
 
+  fm.CameraFit? get _initialCameraFit {
+    final route = widget.routeConfig;
+    final b = route?.bounds;
+    if (b == null) return null;
+    return fm.CameraFit.bounds(
+      bounds: fm.LatLngBounds(LatLng(b.swLat, b.swLng), LatLng(b.neLat, b.neLng)),
+      padding: EdgeInsets.all(route!.mapPaddingPixels),
+      maxZoom: _maxZoom,
+    );
+  }
+
   /// Clustering only depends on zoom when there are enough markers to cluster.
   double? get _zoomStep => MarkerClusterer.dependsOnZoom(widget.markers.length)
       ? (_currentZoom * 2).floorToDouble() / 2
@@ -119,6 +209,10 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
   void initState() {
     super.initState();
     _currentZoom = _defaultZoom;
+    // Temporary startup timing diagnostics -- debug-only (devLog), safe to
+    // leave in: they're one-shot per screen open, not per-frame. See
+    // docs/MAPS_AND_GEO.md "Mobile startup".
+    devLog('[MAP-STARTUP] OsmLiveMapView.initState at ${DateTime.now().toIso8601String()}');
   }
 
   @override
@@ -236,6 +330,25 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
     } catch (_) {}
   }
 
+  /// Coarse, deterministic point-count reduction for DISPLAY ONLY -- never
+  /// touches the authoritative backend geometry, which is unaffected and
+  /// still used for eligibility/validation server-side (see
+  /// docs/MAPS_AND_GEO.md). flutter_map already re-simplifies per zoom level
+  /// on top of this (`simplificationTolerance`, cached internally per
+  /// zoom.floor()), but that cache is only worth anything if we stop
+  /// invalidating it -- see the class-level comment on the cached layer
+  /// fields below. This pre-reduction just keeps the baseline point count
+  /// (and therefore memory + first-simplify cost) bounded regardless of how
+  /// many points the backend legitimately returns for a large or
+  /// finely-traced service area.
+  static List<LatLng> _forDisplay(List<LatLng> points, {int maxPoints = 120}) {
+    if (points.length <= maxPoints) return points;
+    final stride = (points.length / maxPoints).ceil();
+    final reduced = [for (var i = 0; i < points.length; i += stride) points[i]];
+    if (reduced.last != points.last) reduced.add(points.last);
+    return reduced;
+  }
+
   /// Service route and the light-blue service-area bubble beneath it.
   ///
   /// The area reads as coverage, not as a drawing: a low-opacity fill so OSM
@@ -243,6 +356,10 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
   /// darker hairline edge so the zone still has a definite boundary. The route
   /// line is drawn in a separate, stronger colour on the layer above, so it
   /// never dissolves into the area it sits in.
+  ///
+  /// Builds and caches the actual layer *widgets* (not just their point
+  /// lists), and only when [RouteConfig] identity actually changes -- see the
+  /// field-level comment above for why that matters on Android.
   void _refreshServiceLayers() {
     final route = widget.routeConfig;
     if (identical(route, _routeSource)) return;
@@ -251,18 +368,18 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
     // per shape: when the covered streets aren't all connected to the primary
     // route, the backend can legitimately return several disjoint outlines,
     // rendered as separate faint patches rather than joined by a stray line.
-    _areaPolygons = route == null
-        ? const []
-        : [
-            for (final shape in route.serviceAreaShapes)
-              if (shape.length >= 3)
-                fm.Polygon(
-                  points: [for (final p in shape) LatLng(p.latitude, p.longitude)],
-                  color: _serviceAreaFill,
-                  borderColor: _serviceAreaBorder,
-                  borderStrokeWidth: 1.4,
-                ),
-          ];
+    final areaPolygons = [
+      for (final shape in route?.serviceAreaShapes ?? const [])
+        if (shape.length >= 3)
+          fm.Polygon(
+            points: _forDisplay([for (final p in shape) LatLng(p.latitude, p.longitude)]),
+            color: _serviceAreaFill,
+            borderColor: _serviceAreaBorder,
+            borderStrokeWidth: 1.4,
+          ),
+    ];
+    _areaPolygonLayer = areaPolygons.isEmpty ? null : fm.PolygonLayer(polygons: areaPolygons);
+
     // Everything outside the service area reads as inactive territory: one
     // huge outer ring (comfortably covering the world at any pan/zoom) with
     // the service-area shape(s) cut out as holes, so only the area outside
@@ -270,52 +387,57 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
     // never cropped or re-rendered, just left showing through.
     final holes = <List<LatLng>>[
       for (final shape in route?.serviceAreaShapes ?? const [])
-        if (shape.length >= 3) [for (final p in shape) LatLng(p.latitude, p.longitude)],
+        if (shape.length >= 3) _forDisplay([for (final p in shape) LatLng(p.latitude, p.longitude)]),
     ];
-    _outsideMask = holes.isEmpty
-        ? const []
-        : [
-            fm.Polygon(
-              points: _worldMaskRing,
-              holePointsList: holes,
-              color: _outsideAreaMaskColor,
-            ),
-          ];
-    _servicePolylines = route == null || route.polylinePoints.length < 2
-        ? const []
-        : [
-            fm.Polyline(
-              points: [for (final p in route.polylinePoints) LatLng(p.latitude, p.longitude)],
-              strokeWidth: 5.0,
-              color: _serviceRouteColor,
-              borderStrokeWidth: 1.5,
-              borderColor: Colors.white.withValues(alpha: 0.85),
-            ),
-          ];
+    _outsideMaskLayer = holes.isEmpty
+        ? null
+        : fm.PolygonLayer(
+            polygons: [
+              fm.Polygon(points: _maskRing(route, holes), holePointsList: holes, color: _outsideAreaMaskColor),
+            ],
+          );
+
+    final routePoints = route?.polylinePoints ?? const [];
+    _servicePolylineLayer = routePoints.length < 2
+        ? null
+        : fm.PolylineLayer(
+            polylines: [
+              fm.Polyline(
+                points: _forDisplay([for (final p in routePoints) LatLng(p.latitude, p.longitude)], maxPoints: 200),
+                strokeWidth: 5.0,
+                color: _serviceRouteColor,
+                borderStrokeWidth: 1.5,
+                borderColor: Colors.white.withValues(alpha: 0.85),
+              ),
+            ],
+          );
+
     // Reference anchor (e.g. dispatch office): a static landmark, never an
     // operational marker, shown identically to both apps.
     final office = route?.officePoint;
-    _officeMarkers = office == null
-        ? const []
-        : [
-            fm.Marker(
-              key: const ValueKey('office-landmark'),
-              point: LatLng(office.latitude, office.longitude),
-              width: 26,
-              height: 26,
-              child: IgnorePointer(
-                child: Container(
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    shape: BoxShape.circle,
-                    border: Border.all(color: const Color(0xFF0F766E), width: 2),
-                    boxShadow: const [BoxShadow(color: Color(0x33000000), blurRadius: 4, offset: Offset(0, 1))],
+    _officeMarkerLayer = office == null
+        ? null
+        : fm.MarkerLayer(
+            markers: [
+              fm.Marker(
+                key: const ValueKey('office-landmark'),
+                point: LatLng(office.latitude, office.longitude),
+                width: 26,
+                height: 26,
+                child: IgnorePointer(
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: const Color(0xFF0F766E), width: 2),
+                      boxShadow: const [BoxShadow(color: Color(0x33000000), blurRadius: 4, offset: Offset(0, 1))],
+                    ),
+                    child: const Icon(Icons.storefront_rounded, size: 14, color: Color(0xFF0F766E)),
                   ),
-                  child: const Icon(Icons.storefront_rounded, size: 14, color: Color(0xFF0F766E)),
                 ),
               ),
-            ),
-          ];
+            ],
+          );
   }
 
   List<fm.Marker> _mapMarkers() {
@@ -325,18 +447,29 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
     }
     _markerSource = widget.markers;
     _markerZoomStep = step;
-    return _builtMarkers = [
+    final seenIds = <String>{};
+    final built = [
       for (final item in MarkerClusterer.cluster(markers: widget.markers, zoom: _currentZoom))
         switch (item) {
-          SingleMarkerItem(:final marker) => _singleMarker(marker),
+          SingleMarkerItem(:final marker) => _singleMarker(marker, seenIds),
           ClusterMarkerItem(:final cluster) => _clusterMarker(cluster),
         },
     ];
+    // Drop cache entries for markers no longer present (ended shift,
+    // cancelled presence) so the cache doesn't grow unbounded.
+    _markerDataCache.removeWhere((id, _) => !seenIds.contains(id));
+    _markerWidgetCache.removeWhere((id, _) => !seenIds.contains(id));
+    return _builtMarkers = built;
   }
 
-  fm.Marker _singleMarker(MapMarkerData marker) {
+  fm.Marker _singleMarker(MapMarkerData marker, Set<String> seenIds) {
+    seenIds.add(marker.id);
+    final cachedWidget = _markerWidgetCache[marker.id];
+    if (cachedWidget != null && _markerDataCache[marker.id] == marker) {
+      return cachedWidget;
+    }
     final size = marker.kind == MapMarkerKind.user ? 32.0 : 58.0;
-    return fm.Marker(
+    final built = fm.Marker(
       key: ValueKey(marker.id),
       point: LatLng(marker.position.latitude, marker.position.longitude),
       width: size,
@@ -347,6 +480,9 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
         child: Center(child: MapMarkerIcon(marker: marker)),
       ),
     );
+    _markerDataCache[marker.id] = marker;
+    _markerWidgetCache[marker.id] = built;
+    return built;
   }
 
   fm.Marker _clusterMarker(MapMarkerCluster cluster) {
@@ -395,40 +531,38 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
             child: fm.FlutterMap(
               mapController: _map,
               options: fm.MapOptions(
+                // Bounds known at creation: the first frame is already framed
+                // on the service area -- no centre/zoom guess followed by a
+                // second camera move once the map reports ready.
                 initialCenter: _initialCenter,
                 initialZoom: _defaultZoom,
+                initialCameraFit: _initialCameraFit,
                 minZoom: _minZoom,
                 maxZoom: _maxZoom,
                 backgroundColor: const Color(0xFFE8EEF4),
                 cameraConstraint: _cameraConstraint,
                 onPositionChanged: _onPositionChanged,
                 onMapReady: () {
+                  devLog('[MAP-STARTUP] onMapReady (map interactive, first tiles requested) at ${DateTime.now().toIso8601String()}');
                   _mapReady = true;
                   widget.onCreated?.call(this);
                   final route = widget.routeConfig;
-                  if (route?.bounds != null) _fitRoute(route!);
+                  if (!_framedAtCreation && route?.bounds != null) _fitRoute(route!);
                 },
               ),
               children: [
-                fm.TileLayer(
-                  urlTemplate: 'https://tile.openstreetmap.de/{z}/{x}/{y}.png',
-                  fallbackUrl: 'https://a.tile.openstreetmap.fr/osmfr/{z}/{x}/{y}.png',
-                  userAgentPackageName: 'ps.servicemap.service_map',
-                  maxNativeZoom: 19,
-                  panBuffer: 2,
-                  keepBuffer: 4,
-                  tileProvider: fm.NetworkTileProvider(abortObsoleteRequests: false),
-                  tileDisplay: const fm.TileDisplay.instantaneous(),
-                ),
+                _tileLayer,
                 // Directly above the tiles: fades everything outside the
                 // service area without touching a single tile pixel. The
                 // service area itself is a hole in this polygon, so nothing
                 // is drawn over it -- the bubble, route and markers layered
-                // above are never dimmed by this.
-                if (_outsideMask.isNotEmpty) fm.PolygonLayer(polygons: _outsideMask),
-                if (_areaPolygons.isNotEmpty) fm.PolygonLayer(polygons: _areaPolygons),
-                if (_servicePolylines.isNotEmpty) fm.PolylineLayer(polylines: _servicePolylines),
-                if (_officeMarkers.isNotEmpty) fm.MarkerLayer(markers: _officeMarkers),
+                // above are never dimmed by this. These are the same cached
+                // widget instances across rebuilds unless the route actually
+                // changed -- see `_refreshServiceLayers`.
+                ?_outsideMaskLayer,
+                ?_areaPolygonLayer,
+                ?_servicePolylineLayer,
+                ?_officeMarkerLayer,
                 fm.MarkerLayer(markers: _mapMarkers()),
                 const fm.SimpleAttributionWidget(source: Text('OpenStreetMap')),
               ],
@@ -444,6 +578,42 @@ class MapMarkerIcon extends StatelessWidget {
   const MapMarkerIcon({super.key, required this.marker});
 
   final MapMarkerData marker;
+
+  /// One small pill under the marker for the "أنا جاي" state; only badged
+  /// markers pay for it, and the marker cache means only they rebuild.
+  static Widget _withBadge(Widget circle, MarkerBadge badge) {
+    final (text, color) = switch (badge) {
+      MarkerBadge.coming => ('جايك', AppDesignTokens.acknowledged),
+      MarkerBadge.mine => ('متجه إليه', AppDesignTokens.acknowledged),
+      MarkerBadge.claimed => ('سائق متجه', AppDesignTokens.textSecondary),
+    };
+    return Stack(
+      alignment: Alignment.center,
+      clipBehavior: Clip.none,
+      children: [
+        Container(
+          width: 52,
+          height: 52,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            border: Border.all(color: color, width: 3),
+          ),
+        ),
+        circle,
+        Positioned(
+          bottom: -6,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+            decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(8)),
+            child: Text(
+              text,
+              style: const TextStyle(fontSize: 9, fontWeight: FontWeight.w800, color: Colors.white),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
 
   Color get _background {
     switch (marker.kind) {
@@ -522,13 +692,18 @@ class MapMarkerIcon extends StatelessWidget {
       child: Icon(icon, size: 22, color: Colors.white),
     );
 
-    if (marker.kind != MapMarkerKind.driver) return circle;
+    final badge = marker.badge;
+    if (marker.kind != MapMarkerKind.driver) {
+      if (badge == null) return circle;
+      return _withBadge(circle, badge);
+    }
     final seats = marker.subtitle;
+    final driverCircle = badge == MarkerBadge.coming ? _withBadge(circle, badge!) : circle;
     return Stack(
       alignment: Alignment.center,
       clipBehavior: Clip.none,
       children: [
-        circle,
+        driverCircle,
         if (heading != null)
           // Direction-of-travel chevron around the vehicle marker.
           Transform.rotate(

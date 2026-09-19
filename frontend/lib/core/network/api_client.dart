@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import '../utils/latency_trace.dart';
 import 'api_exception.dart';
 import 'auth_session_manager.dart';
 
@@ -74,8 +75,11 @@ class ApiClient {
     final uri = Uri.parse('$baseUrl$path').replace(
       queryParameters: (query == null || query.isEmpty) ? null : query,
     );
+    final actionId = LatencyTrace.currentId;
+    if (actionId != null) headers['X-Action-Id'] = actionId;
     final request = http.Request(method, uri)..headers.addAll(headers);
     if (body != null) request.body = jsonEncode(body);
+    if (actionId != null) LatencyTrace.mark('request-send');
 
     http.Response response;
     try {
@@ -87,6 +91,8 @@ class ApiClient {
     } catch (_) {
       throw ApiException.network;
     }
+
+    if (actionId != null) LatencyTrace.mark('response-received');
 
     if (response.statusCode == 401 && !retried) {
       if (auth == ApiAuth.driver) {

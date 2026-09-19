@@ -118,8 +118,9 @@ class _SplashScreenState extends ConsumerState<SplashScreen> {
                   color: Colors.white.withValues(alpha: 0.15),
                   borderRadius: AppDesignTokens.brFull,
                 ),
+                // Shown before any line is chosen, so it names no line.
                 child: const Text(
-                  'مسار رام الله ↔ خربة الطيرة',
+                  'خطوط السيرفس',
                   style: TextStyle(
                     color: Colors.white,
                     fontSize: 13,

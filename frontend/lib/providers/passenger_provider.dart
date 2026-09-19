@@ -5,10 +5,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/constants/app_strings.dart';
 import '../core/errors/app_exception.dart';
 import '../core/network/api_exception.dart';
+import '../core/utils/dev_log.dart';
+import '../core/utils/latency_trace.dart';
 import '../core/utils/nearby.dart';
 import '../core/utils/validators.dart';
 import '../models/enums.dart';
 import '../models/profile.dart';
+import '../repositories/driver_repository.dart';
+import '../repositories/passenger_repository.dart';
 import '../services/location_service.dart';
 import 'auth_provider.dart';
 import 'service_provider.dart';
@@ -115,17 +119,72 @@ class PassengerController extends Notifier<PassengerSession> {
   StreamSubscription<List<PassengerRequest>>? _waitSub;
   StreamSubscription<LatLngPoint>? _gpsSub;
 
+  /// When `state.userLocation` was last set from a real fix. "أنا هون" reuses
+  /// it (same 2-minute freshness rule as LocationService's last-known
+  /// position) instead of waiting 1-2 s for a brand-new OS fix per tap.
+  DateTime? _fixAt;
+  static const _maxFixAge = Duration(minutes: 2);
+
+  late final LocationService _location;
+  late final DriverRepository _driverRepo;
+  late final PassengerRepository _passengerRepo;
+
+  LatLngPoint? _freshFix() {
+    final at = _fixAt;
+    final loc = state.userLocation;
+    if (loc == null || at == null) return null;
+    return DateTime.now().difference(at) <= _maxFixAge ? loc : null;
+  }
+
   @override
   PassengerSession build() {
+    // Captured now: a ref cannot be read while/after disposal (see _cleanup).
+    _location = ref.read(locationServiceProvider);
+    _driverRepo = ref.read(driverRepositoryProvider);
+    _passengerRepo = ref.read(passengerRepositoryProvider);
     ref.onDispose(() {
       unawaited(_cleanup());
     });
     ref.listen<AsyncValue<RouteConfig?>>(routeConfigProvider, (_, next) {
       final route = next.valueOrNull;
-      if (route != null) state = state.copyWith(route: route);
+      // While the config for a newly chosen line is still loading, the
+      // provider still reports the previous line's value; adopting it would
+      // put the old route, bubble and office marker back on the new map.
+      if (route == null) return;
+      if (route.id != ref.read(selectedServiceProvider)?.id) return;
+      state = state.copyWith(route: route);
+    });
+    ref.listen<ServiceRoute?>(selectedServiceProvider, (previous, next) {
+      if (previous?.id == next?.id) return;
+      unawaited(_switchService());
     });
     Future.microtask(_hydrate);
-    return PassengerSession(route: ref.read(routeConfigProvider).valueOrNull);
+    return PassengerSession(route: _configForSelected(), direction: _chosenDirection());
+  }
+
+  Direction _chosenDirection() =>
+      ref.read(selectedServiceProvider.notifier).chosenDirection;
+
+  /// Only ever the selected line's own config -- see the listener above.
+  RouteConfig? _configForSelected() {
+    final config = ref.read(routeConfigProvider).valueOrNull;
+    if (config == null) return null;
+    return config.id == ref.read(selectedServiceProvider)?.id ? config : null;
+  }
+
+  /// Leave the previous line completely before joining the new one: the
+  /// realtime partition is unsubscribed, and drivers, "my request" and the
+  /// static geometry (route line, bubble, mask, office marker, bounds) are
+  /// all dropped rather than carried across, so nothing from the old line can
+  /// survive on the new map.
+  Future<void> _switchService() async {
+    await _cleanup();
+    state = PassengerSession(
+      route: _configForSelected(),
+      direction: _chosenDirection(),
+    );
+    if (ref.read(selectedServiceProvider) == null) return;
+    await _hydrate();
   }
 
   Future<void> _hydrate() async {
@@ -139,6 +198,25 @@ class PassengerController extends Notifier<PassengerSession> {
       );
       return;
     }
+    // The map itself (tiles, static geometry, pan/zoom) never waits on any of
+    // this -- it renders from the very first frame regardless. This just
+    // starts every independent startup task (driver fleet, "my request"
+    // realtime channel, GPS permission/fix) concurrently rather than
+    // serially, so a driver marker or the first GPS fix is never delayed
+    // behind an unrelated REST round-trip. See docs/MAPS_AND_GEO.md
+    // "Mobile startup".
+    devLog('[GPS-STARTUP] hydrate started at ${DateTime.now().toIso8601String()}');
+    final startupDirection = state.direction;
+    _listenDrivers(service.id);
+    _listenMyRequest(user.id, service.id);
+    unawaited(() async {
+      final perm = await ref.read(locationServiceProvider).checkPermission();
+      devLog('[GPS-STARTUP] permission=$perm at ${DateTime.now().toIso8601String()}');
+      state = state.copyWith(permission: perm);
+      if (perm == LocationPermissionUi.granted && !state.isWaiting) {
+        await _ensureGpsWatch();
+      }
+    }());
     try {
       // Restore after an app restart: the active request may be in either
       // direction, so ask without one and adopt the request's direction.
@@ -146,21 +224,19 @@ class PassengerController extends Notifier<PassengerSession> {
             passengerId: user.id,
             serviceId: service.id,
           );
+      final restoredDirection = existing?.direction;
       state = state.copyWith(
         myRequest: existing,
-        direction: existing?.direction ?? state.direction,
+        direction: restoredDirection ?? state.direction,
         loading: false,
       );
-      _listenDrivers(service.id);
-      _listenMyRequest(user.id, service.id);
-      unawaited(() async {
-        final perm =
-            await ref.read(locationServiceProvider).checkPermission();
-        state = state.copyWith(permission: perm);
-        if (perm == LocationPermissionUi.granted && !state.isWaiting) {
-          await _ensureGpsWatch();
-        }
-      }());
+      // The concurrent listeners above started on `startupDirection` for a
+      // fast first frame; only resubscribe if the restored request turned
+      // out to be in the other direction.
+      if (restoredDirection != null && restoredDirection != startupDirection) {
+        _listenDrivers(service.id);
+        _listenMyRequest(user.id, service.id);
+      }
     } catch (e) {
       state = state.copyWith(
         loading: false,
@@ -254,10 +330,16 @@ class PassengerController extends Notifier<PassengerSession> {
   Future<void> _ensureGpsWatch() async {
     if (_gpsSub != null) return;
     final location = ref.read(locationServiceProvider);
+    devLog('[GPS-STARTUP] requesting first fix at ${DateTime.now().toIso8601String()}');
     try {
       final loc = await location.getCurrent();
+      devLog('[GPS-STARTUP] first fix received at ${DateTime.now().toIso8601String()} '
+          '(${loc.latitude}, ${loc.longitude})');
+      _fixAt = DateTime.now();
       state = state.copyWith(userLocation: loc, isLowAccuracy: location.isAccuracyPoor);
-    } catch (_) {}
+    } catch (e) {
+      devLog('[GPS-STARTUP] first fix failed at ${DateTime.now().toIso8601String()}: $e');
+    }
     if (_gpsSub != null) return;
     _gpsSub = location
         .watch(
@@ -265,6 +347,7 @@ class PassengerController extends Notifier<PassengerSession> {
           distanceFilter: MapConstants.passengerMapDistanceFilterMeters,
         )
         .listen((p) {
+      _fixAt = DateTime.now();
       state = state.copyWith(userLocation: p, isLowAccuracy: location.isAccuracyPoor);
     });
   }
@@ -277,6 +360,7 @@ class PassengerController extends Notifier<PassengerSession> {
     if (user == null || service == null) {
       throw const AppException(ErrorMessages.unauthorized);
     }
+    LatencyTrace.begin('wait_here');
     state = state.copyWith(busy: true);
     try {
       if (state.permission != LocationPermissionUi.granted) {
@@ -285,17 +369,24 @@ class PassengerController extends Notifier<PassengerSession> {
       if (state.permission != LocationPermissionUi.granted) {
         throw const AppException(ErrorMessages.location);
       }
-      // A fresh fix at the moment of pressing: this exact point (no rounding,
-      // no substitution) is what drivers see.
+      // The latest fix from the running GPS stream when it is still fresh
+      // (this exact point, no rounding or substitution, is what drivers
+      // see); otherwise wait for a real one. Never a fake/default point.
       final location = ref.read(locationServiceProvider);
+      final reused = _freshFix();
       LatLngPoint loc;
-      try {
-        loc = await location.getCurrent();
-      } on AppException {
-        final last = state.userLocation;
-        if (last == null) rethrow;
-        loc = last;
+      if (reused != null) {
+        loc = reused;
+      } else {
+        try {
+          loc = await location.getCurrent();
+        } on AppException {
+          final last = state.userLocation;
+          if (last == null) rethrow;
+          loc = last;
+        }
       }
+      LatencyTrace.mark(reused != null ? 'gps-reused' : 'gps-acquired');
       if (!Validators.isValidLatLng(loc.latitude, loc.longitude)) {
         throw const AppException(ErrorMessages.invalidCoordinates);
       }
@@ -314,12 +405,14 @@ class PassengerController extends Notifier<PassengerSession> {
       await location.stop();
     } finally {
       if (state.busy) state = state.copyWith(busy: false);
+      LatencyTrace.end();
     }
   }
 
   Future<void> cancelWaiting() async {
     final req = state.myRequest;
     if (req == null || state.busy) return;
+    LatencyTrace.begin('cancel');
     state = state.copyWith(busy: true);
     try {
       // Server first: if the cancel fails the request is still active and the
@@ -337,6 +430,7 @@ class PassengerController extends Notifier<PassengerSession> {
       }
     } finally {
       if (state.busy) state = state.copyWith(busy: false);
+      LatencyTrace.end();
     }
     if (state.permission == LocationPermissionUi.granted) {
       await _ensureGpsWatch();
@@ -346,18 +440,21 @@ class PassengerController extends Notifier<PassengerSession> {
   Future<void> leaveScreen() => _cleanup();
 
   Future<void> _cleanup() async {
+    final location = _location;
+    final drivers = _driverRepo;
+    final passengers = _passengerRepo;
     final gps = _gpsSub;
-    final drivers = _driverSub;
+    final driverSub = _driverSub;
     final wait = _waitSub;
     _gpsSub = null;
     _driverSub = null;
     _waitSub = null;
     await gps?.cancel();
-    await drivers?.cancel();
+    await driverSub?.cancel();
     await wait?.cancel();
-    await ref.read(locationServiceProvider).stop();
-    await ref.read(driverRepositoryProvider).disposeWatch();
-    await ref.read(passengerRepositoryProvider).disposeWatch();
+    await location.stop();
+    await drivers.disposeWatch();
+    await passengers.disposeWatch();
   }
 }
 

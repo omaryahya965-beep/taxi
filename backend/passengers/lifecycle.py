@@ -3,6 +3,10 @@
     WAITING (= active presence) ──▶ CANCELLED
                                  └─▶ EXPIRED
 
+(A WAITING request may additionally carry ``approaching_driver``: a manual
+"أنا جاي" intent signal from at most one driver. It is not a lifecycle state --
+see approach_request / cancel_approach below.)
+
 A passenger becomes visible to drivers by pressing "أنا هون" (WAITING) and
 stops being visible by cancelling or expiring. There is no driver assignment,
 offer, or pickup concept -- that was an earlier dispatch subsystem, since
@@ -15,6 +19,7 @@ realtime event only after commit.
 import logging
 from datetime import timedelta
 
+from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
@@ -90,7 +95,10 @@ def _broadcast_waiting_location(req: PassengerRequest, event_type: str, reason: 
 def _expire_locked(req: PassengerRequest, now=None):
     req.status = RequestStatus.EXPIRED
     req.expired_at = now or timezone.now()
-    req.save(update_fields=["status", "expired_at", "updated_at"])
+    # The request is over, so any "on my way" claim on it ends with it.
+    req.approaching_driver_id = None
+    req.approaching_at = None
+    req.save(update_fields=["status", "expired_at", "approaching_driver", "approaching_at", "updated_at"])
     _publish(req, EventType.PASSENGER_REMOVED, reason="expired")
 
 
@@ -206,7 +214,9 @@ def cancel_request(guest: GuestPassenger, request_id) -> PassengerRequest:
         else:
             req.status = RequestStatus.CANCELLED
             req.cancelled_at = now
-            req.save(update_fields=["status", "cancelled_at", "updated_at"])
+            req.approaching_driver_id = None
+            req.approaching_at = None
+            req.save(update_fields=["status", "cancelled_at", "approaching_driver", "approaching_at", "updated_at"])
             _publish(req, EventType.PASSENGER_REMOVED, reason="cancelled")
             return req
     # Raised after commit so the expiry transition above is persisted.
@@ -220,6 +230,96 @@ def current_request(guest: GuestPassenger, *, service_id, direction=None) -> Pas
     if direction:
         qs = qs.filter(direction=direction)
     return qs.order_by("-updated_at").first()
+
+
+# --- "أنا جاي" (driver is coming): a manual intent signal, not dispatch ---------
+
+
+def _fresh_visible_driver(driver: Driver) -> None:
+    """The driver must be operationally live: on shift, reporting recently, and
+    inside the service area (i.e. currently visible to passengers)."""
+    if not driver.is_on_shift:
+        raise Errors.driver_not_active()
+    cutoff = timezone.now() - timedelta(seconds=settings.TRANSPORT["DRIVER_ACTIVE_SECONDS"])
+    if driver.last_seen is None or driver.last_seen < cutoff or driver.location is None:
+        raise Errors.driver_location_stale()
+    service = Service.objects.get(pk=driver.service_id)
+    if not covers_point(service, driver.location):
+        raise Errors.outside_service_area()
+
+
+def approach_request(user, request_id) -> PassengerRequest:
+    """"أنا جاي": this driver declares they are heading to this waiting passenger.
+
+    First valid driver wins. Concurrency: the driver's own row is locked first
+    (so one driver can never claim two passengers at once), then the request
+    row (so two drivers can never both claim the same passenger -- the second
+    waits for the lock, then sees the claim and gets a 409). A partial unique
+    index on ``approaching_driver`` is the database-level backstop.
+    """
+    try:
+        with transaction.atomic():
+            driver = get_driver(user, for_update=True)
+            _fresh_visible_driver(driver)
+            req = PassengerRequest.objects.select_for_update().select_related("service").filter(pk=request_id).first()
+            # A request outside the driver's own service/direction does not
+            # exist as far as this driver is concerned (no cross-line leakage).
+            if req is None or req.service_id != driver.service_id or req.direction != driver.direction:
+                raise Errors.request_not_found()
+            now = timezone.now()
+            if req.status != RequestStatus.WAITING or req.expires_at <= now:
+                raise Errors.request_expired()
+            if req.approaching_driver_id == driver.id:
+                return req  # idempotent retry by the owner
+            if req.approaching_driver_id is not None:
+                raise Errors.request_already_approached()
+            if PassengerRequest.objects.filter(
+                approaching_driver_id=driver.id, status=RequestStatus.WAITING
+            ).exclude(pk=req.pk).exists():
+                raise Errors.driver_already_approaching()
+            req.approaching_driver_id = driver.id
+            req.approaching_at = now
+            req.save(update_fields=["approaching_driver", "approaching_at", "updated_at"])
+            _publish(req, EventType.PASSENGER_UPDATED, reason="driver_approaching")
+            return req
+    except IntegrityError:
+        # The partial unique index caught a race the checks above could not.
+        raise Errors.driver_already_approaching()
+
+
+def cancel_approach(user, request_id) -> PassengerRequest:
+    """"إلغاء التوجه": only the approaching driver can release their own claim."""
+    with transaction.atomic():
+        driver = get_driver(user, for_update=True)
+        req = PassengerRequest.objects.select_for_update().select_related("service").filter(pk=request_id).first()
+        if req is None or req.service_id != driver.service_id:
+            raise Errors.request_not_found()
+        if req.approaching_driver_id != driver.id:
+            raise Errors.not_approaching_driver()
+        req.approaching_driver_id = None
+        req.approaching_at = None
+        req.save(update_fields=["approaching_driver", "approaching_at", "updated_at"])
+        if req.status == RequestStatus.WAITING:
+            _publish(req, EventType.PASSENGER_UPDATED, reason="approach_cancelled")
+        return req
+
+
+def clear_approach_for_driver(driver_id, reason: str) -> int:
+    """Release every claim a driver holds (they ended service, left the area,
+    changed partition, went stale). Runs inside the caller's transaction, so the
+    passenger/other-driver updates are published on commit, immediately."""
+    cleared = 0
+    for req in (
+        PassengerRequest.objects.select_for_update()
+        .select_related("service")
+        .filter(approaching_driver_id=driver_id, status=RequestStatus.WAITING)
+    ):
+        req.approaching_driver_id = None
+        req.approaching_at = None
+        req.save(update_fields=["approaching_driver", "approaching_at", "updated_at"])
+        _publish(req, EventType.PASSENGER_UPDATED, reason=reason)
+        cleared += 1
+    return cleared
 
 
 # --- driver read side -----------------------------------------------------------

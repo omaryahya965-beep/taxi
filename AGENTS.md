@@ -10,10 +10,9 @@ whole architecture from source.
 
 ## What this project is
 
-A real-time driver–passenger **presence map** for one fixed route (Ramallah
-↔ Khirbat al-Tira). Passengers press "أنا هون" (I'm here) to become visible
-to drivers; drivers press "ابدأ السيرفس" to see active passengers. That is
-the whole product:
+A real-time driver–passenger **presence map** for fixed service lines.
+Passengers press "أنا هون" (I'm here) to become visible to drivers; drivers
+press "ابدأ السيرفس" to see active passengers. That is the whole product:
 
 * Passenger: "Where are the service cars?"
 * Driver: "Where are passengers waiting?"
@@ -53,8 +52,10 @@ misunderstood, not a green light to "fix" the invariant.
    and `Service.service_area_geom` (traced street network) are independent
    and never mixed. The service-area polygon used for (a) the blue map
    bubble, (b) PostGIS eligibility filtering, (c) camera framing/masking, and
-   (d) `outside_service_area` validation is computed in exactly one place:
-   `backend/services/geometry.py::service_area_polygon`. Never hardcode
+   (d) `outside_service_area` validation is generated in exactly one place
+   (`backend/services/geometry.py`, on `Service.save()` when its inputs change),
+   persisted on the Service row, and only *read* at runtime -- never build it
+   inside a request or warm-up job (5-6 s). Never hardcode
    coordinates or a second polygon in Flutter.
 
 2. **Marker visibility is server-derived, never client-decided.** Any
@@ -96,6 +97,27 @@ misunderstood, not a green light to "fix" the invariant.
    deliberately removed (see `docs/CURRENT_STATE.md`). Do not add
    nearest-driver matching, ride offers, claiming, or dynamic pickup routing
    back into the product without an explicit, unambiguous instruction to do so.
+   The one allowed relationship is the manual "أنا جاي" signal
+   (`PassengerRequest.approaching_driver`, see `docs/REALTIME.md`): no timers,
+   offers, ranking, ETA, pickup or new lifecycle states.
+
+9. **A line is data, never code.** Every service line is one `Service` row
+   plus its own GeoJSON under `backend/services/route_data/`, catalogued in
+   `route_data/services.json` and seeded/imported by the generic
+   `seed_services` / `import_route_geojson` / `import_service_area_geojson`
+   commands (`--service <slug|id>`). Never add a per-line model, admin,
+   command, class, or branch, and never put a line's name or coordinates in
+   Flutter — the app reads `GET /api/v1/services/` and the selected
+   service's own config. Adding a third line must require no code change.
+
+10. **Everything service-scoped follows one selection.** `selectedService`
+    (`frontend/lib/providers/service_provider.dart`) is the only source of
+    "which line", and geometry, snapshots, the realtime partition, "أنا هون"
+    and the driver shift all derive from it. Switching lines tears the old
+    one down completely (see `PassengerController`/`DriverController`
+    `_switchService`). A driver may hold **one** shift at a time, and that is
+    enforced server-side in `backend/drivers/shift.py::start_service`
+    (`shift_active_on_other_service`, HTTP 409), not only in the app.
 
 ## Nothing legacy remains from dispatch
 

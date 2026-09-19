@@ -140,6 +140,14 @@ class DriverApi {
         auth: ApiAuth.driver,
       ));
 
+  /// "أنا جاي": declare you are heading to this waiting passenger.
+  Future<Map<String, dynamic>> approach(String requestId) async =>
+      _map(await _client.post('/api/v1/driver/requests/$requestId/approach/', auth: ApiAuth.driver));
+
+  /// "إلغاء التوجه": release your own claim.
+  Future<Map<String, dynamic>> cancelApproach(String requestId) async =>
+      _map(await _client.post('/api/v1/driver/requests/$requestId/cancel-approach/', auth: ApiAuth.driver));
+
   Future<Map<String, dynamic>> endService() async =>
       _map(await _client.post('/api/v1/driver/end-service/', auth: ApiAuth.driver));
 
