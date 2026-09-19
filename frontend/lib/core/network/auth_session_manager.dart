@@ -47,8 +47,10 @@ class AuthSessionManager {
     required this.store,
     this.platform = '',
     String Function()? uuidFactory,
+    DateTime Function()? clock,
   })  : _http = httpClient,
-        _uuid = uuidFactory ?? (() => const Uuid().v4());
+        _uuid = uuidFactory ?? (() => const Uuid().v4()),
+        _now = clock ?? DateTime.now;
 
   static const _kRole = 'session.role';
   static const _kAccess = 'driver.access_token';
@@ -68,6 +70,20 @@ class AuthSessionManager {
   final _changes = StreamController<SessionRole>.broadcast();
   Future<String?>? _refreshInFlight;
   Future<String>? _guestInFlight;
+  final DateTime Function() _now;
+
+  /// After a failed guest-session request nobody may POST again until this
+  /// moment: the same error is rethrown locally. Stops any caller (screen,
+  /// realtime reconnect, 401 retry) from turning one failure into a request
+  /// storm; a 429 waits out the server's `retry_after_seconds`.
+  DateTime? _guestBlockedUntil;
+  ApiException? _guestBlockedError;
+
+  /// A session that was just established is reused instead of re-POSTed.
+  DateTime? _guestOkAt;
+  static const _guestReuseWindow = Duration(seconds: 3);
+  static const _guestFailureCooldown = Duration(seconds: 3);
+  static const _guestMaxCooldown = Duration(minutes: 2);
 
   SessionRole role = SessionRole.none;
   String? accessToken;
@@ -189,8 +205,45 @@ class AuthSessionManager {
   // --- guest ----------------------------------------------------------------
 
   /// Creates or restores the invisible passenger session and makes it active.
+  ///
+  /// Single-flight: concurrent callers share one request. A session that was
+  /// established a moment ago is reused, and after a failure (notably HTTP 429)
+  /// callers get the same error immediately, with no network call, until the
+  /// cooldown ends -- so this can never loop against the server.
   Future<String> ensureGuestSession() {
-    return _guestInFlight ??= _ensureGuest().whenComplete(() {
+    final inFlight = _guestInFlight;
+    if (inFlight != null) return inFlight;
+    final now = _now();
+    final blockedUntil = _guestBlockedUntil;
+    if (blockedUntil != null && now.isBefore(blockedUntil)) {
+      return Future<String>.error(_guestBlockedError!);
+    }
+    final okAt = _guestOkAt;
+    if (okAt != null &&
+        guestToken != null &&
+        guestId != null &&
+        role == SessionRole.guest &&
+        now.difference(okAt) < _guestReuseWindow) {
+      return Future<String>.value(guestId!);
+    }
+    return _guestInFlight = _ensureGuest().then<String>((id) {
+      _guestOkAt = _now();
+      _guestBlockedUntil = null;
+      _guestBlockedError = null;
+      return id;
+    }, onError: (Object e, StackTrace st) {
+      var wait = _guestFailureCooldown;
+      if (e is ApiException && e.statusCode == 429) {
+        final seconds = e.details['retry_after_seconds'];
+        wait = seconds is num && seconds > 0
+            ? Duration(seconds: seconds.ceil())
+            : const Duration(seconds: 30);
+        if (wait > _guestMaxCooldown) wait = _guestMaxCooldown;
+      }
+      _guestBlockedUntil = _now().add(wait);
+      _guestBlockedError = e is ApiException ? e : ApiException.network;
+      Error.throwWithStackTrace(e, st);
+    }).whenComplete(() {
       _guestInFlight = null;
     });
   }

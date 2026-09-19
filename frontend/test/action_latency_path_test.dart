@@ -240,7 +240,8 @@ void main() {
     expect(location.getCurrentCalls, getCurrentBefore, reason: 'ending never needs a GPS fix');
     await Future<void>.delayed(const Duration(milliseconds: 20));
     expect(_calls.first, 'POST end-service');
-    expect(_calls, containsAll(['gps-stop', 'POST report']), reason: 'still done -- after confirmation');
+    expect(_calls, contains('POST report'), reason: 'still done -- after confirmation');
+    expect(_calls, isNot(contains('gps-stop')), reason: 'ending a shift keeps the device location ready');
     expect(container.read(driverControllerProvider).tracking, isFalse);
   });
 }

@@ -15,6 +15,7 @@ import '../repositories/driver_repository.dart';
 import '../repositories/passenger_repository.dart';
 import '../services/location_service.dart';
 import 'auth_provider.dart';
+import 'device_location_provider.dart';
 import 'service_provider.dart';
 
 class PassengerSession {
@@ -119,27 +120,20 @@ class PassengerController extends Notifier<PassengerSession> {
   StreamSubscription<List<PassengerRequest>>? _waitSub;
   StreamSubscription<LatLngPoint>? _gpsSub;
 
-  /// When `state.userLocation` was last set from a real fix. "أنا هون" reuses
-  /// it (same 2-minute freshness rule as LocationService's last-known
-  /// position) instead of waiting 1-2 s for a brand-new OS fix per tap.
-  DateTime? _fixAt;
-  static const _maxFixAge = Duration(minutes: 2);
+  /// The physical fix is DEVICE state owned by [DeviceLocationSession]: a
+  /// line change never clears it, so "أنا هون" reuses it (same 2-minute
+  /// freshness rule) instead of waiting for a cold OS fix again.
+  late final DeviceLocationSession _device;
 
-  late final LocationService _location;
   late final DriverRepository _driverRepo;
   late final PassengerRepository _passengerRepo;
 
-  LatLngPoint? _freshFix() {
-    final at = _fixAt;
-    final loc = state.userLocation;
-    if (loc == null || at == null) return null;
-    return DateTime.now().difference(at) <= _maxFixAge ? loc : null;
-  }
+  LatLngPoint? _freshFix() => _device.freshFix;
 
   @override
   PassengerSession build() {
     // Captured now: a ref cannot be read while/after disposal (see _cleanup).
-    _location = ref.read(locationServiceProvider);
+    _device = ref.read(deviceLocationProvider);
     _driverRepo = ref.read(driverRepositoryProvider);
     _passengerRepo = ref.read(passengerRepositoryProvider);
     ref.onDispose(() {
@@ -162,6 +156,8 @@ class PassengerController extends Notifier<PassengerSession> {
     return PassengerSession(route: _configForSelected(), direction: _chosenDirection());
   }
 
+  int _gen = 0;
+
   Direction _chosenDirection() =>
       ref.read(selectedServiceProvider.notifier).chosenDirection;
 
@@ -178,10 +174,17 @@ class PassengerController extends Notifier<PassengerSession> {
   /// all dropped rather than carried across, so nothing from the old line can
   /// survive on the new map.
   Future<void> _switchService() async {
+    final gen = ++_gen;
     await _cleanup();
+    if (gen != _gen) return;
+    // Only service state is reset; the physical fix and permission carry over.
+    devLog('[GPS-LIFECYCLE] fix-preserved (passenger service switch)');
     state = PassengerSession(
       route: _configForSelected(),
       direction: _chosenDirection(),
+      userLocation: state.userLocation,
+      isLowAccuracy: state.isLowAccuracy,
+      permission: state.permission,
     );
     if (ref.read(selectedServiceProvider) == null) return;
     await _hydrate();
@@ -328,28 +331,21 @@ class PassengerController extends Notifier<PassengerSession> {
   }
 
   Future<void> _ensureGpsWatch() async {
-    if (_gpsSub != null) return;
-    final location = ref.read(locationServiceProvider);
-    devLog('[GPS-STARTUP] requesting first fix at ${DateTime.now().toIso8601String()}');
-    try {
-      final loc = await location.getCurrent();
-      devLog('[GPS-STARTUP] first fix received at ${DateTime.now().toIso8601String()} '
-          '(${loc.latitude}, ${loc.longitude})');
-      _fixAt = DateTime.now();
-      state = state.copyWith(userLocation: loc, isLowAccuracy: location.isAccuracyPoor);
-    } catch (e) {
-      devLog('[GPS-STARTUP] first fix failed at ${DateTime.now().toIso8601String()}: $e');
-    }
-    if (_gpsSub != null) return;
-    _gpsSub = location
-        .watch(
-          intervalSeconds: MapConstants.locationIntervalSeconds,
-          distanceFilter: MapConstants.passengerMapDistanceFilterMeters,
-        )
-        .listen((p) {
-      _fixAt = DateTime.now();
-      state = state.copyWith(userLocation: p, isLowAccuracy: location.isAccuracyPoor);
+    _device.ensureWatch(
+      intervalSeconds: MapConstants.locationIntervalSeconds,
+      distanceFilter: MapConstants.passengerMapDistanceFilterMeters,
+    );
+    _gpsSub ??= _device.fixes.listen((p) {
+      state = state.copyWith(userLocation: p, isLowAccuracy: _device.service.isAccuracyPoor);
     });
+    final existing = _device.freshFix;
+    if (existing != null && state.userLocation == null) {
+      state = state.copyWith(userLocation: existing, isLowAccuracy: _device.service.isAccuracyPoor);
+    }
+    devLog('[GPS-STARTUP] preparing fix at ${DateTime.now().toIso8601String()}');
+    // Last-known (within the freshness window) + one fresh fix, in the
+    // background; both arrive through the fixes stream above.
+    unawaited(_device.prepare());
   }
 
   /// "أنا هون": idempotent on the server; ignored while a call is in flight.
@@ -372,14 +368,13 @@ class PassengerController extends Notifier<PassengerSession> {
       // The latest fix from the running GPS stream when it is still fresh
       // (this exact point, no rounding or substitution, is what drivers
       // see); otherwise wait for a real one. Never a fake/default point.
-      final location = ref.read(locationServiceProvider);
       final reused = _freshFix();
       LatLngPoint loc;
       if (reused != null) {
         loc = reused;
       } else {
         try {
-          loc = await location.getCurrent();
+          loc = await _device.acquire();
         } on AppException {
           final last = state.userLocation;
           if (last == null) rethrow;
@@ -402,7 +397,7 @@ class PassengerController extends Notifier<PassengerSession> {
       // Battery: no continuous tracking while standing and waiting.
       await _gpsSub?.cancel();
       _gpsSub = null;
-      await location.stop();
+      await _device.stopWatch(reason: 'passenger-waiting');
     } finally {
       if (state.busy) state = state.copyWith(busy: false);
       LatencyTrace.end();
@@ -440,7 +435,6 @@ class PassengerController extends Notifier<PassengerSession> {
   Future<void> leaveScreen() => _cleanup();
 
   Future<void> _cleanup() async {
-    final location = _location;
     final drivers = _driverRepo;
     final passengers = _passengerRepo;
     final gps = _gpsSub;
@@ -452,7 +446,6 @@ class PassengerController extends Notifier<PassengerSession> {
     await gps?.cancel();
     await driverSub?.cancel();
     await wait?.cancel();
-    await location.stop();
     await drivers.disposeWatch();
     await passengers.disposeWatch();
   }

@@ -195,9 +195,19 @@ class SessionNotifier extends Notifier<SessionState> {
     await _loadProfile(user);
   }
 
+  Future<void>? _passengerInFlight;
+
   /// Creates or restores the invisible guest session (no visible login).
-  Future<void> ensurePassengerSession() async {
-    if (state.user != null && state.isGuestPassenger) return;
+  /// Single-flight: callers during an initialization share the same Future, and
+  /// an existing guest session is simply reused.
+  Future<void> ensurePassengerSession() {
+    if (state.user != null && state.isGuestPassenger) return Future<void>.value();
+    return _passengerInFlight ??= _ensurePassengerSession().whenComplete(() {
+      _passengerInFlight = null;
+    });
+  }
+
+  Future<void> _ensurePassengerSession() async {
     if (state.isDriver) {
       await signOut();
     }

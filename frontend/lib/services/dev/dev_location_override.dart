@@ -87,6 +87,9 @@ class DevOverrideLocationService extends LocationService {
   Future<LocationPermissionUi> requestPermission() async => LocationPermissionUi.granted;
 
   @override
+  Future<LatLngPoint?> getLastKnownFresh() async => fixedPoint;
+
+  @override
   Future<LatLngPoint> getCurrent() async {
     devLog('[DEV-GPS] getCurrent() -> ${fixedPoint.latitude}, ${fixedPoint.longitude}');
     return fixedPoint;

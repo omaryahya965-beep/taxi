@@ -32,7 +32,6 @@ class LocationService {
 
   static const _quickTimeout = Duration(seconds: 4);
   static const _permissionTimeout = Duration(seconds: 12);
-  static const _fixTimeout = Duration(seconds: 10);
   static const _maxLastKnownAge = Duration(minutes: 2);
 
   Future<bool> isServiceEnabled() async {
@@ -51,7 +50,7 @@ class LocationService {
       final p = await Geolocator.checkPermission()
           .timeout(_quickTimeout, onTimeout: () => LocationPermission.denied);
       return _map(p);
-    } catch (_) {
+    } catch (e) {
       return LocationPermissionUi.denied;
     }
   }
@@ -69,12 +68,25 @@ class LocationService {
       if (current == LocationPermission.deniedForever) {
         return LocationPermissionUi.deniedForever;
       }
-      final p = await Geolocator.requestPermission().timeout(
+      var p = await Geolocator.requestPermission().timeout(
         _permissionTimeout,
         onTimeout: () => current,
       );
+      if (kIsWeb &&
+          (p == LocationPermission.denied || p == LocationPermission.deniedForever)) {
+        // Flutter Web's requestPermission reports EVERY error of its probe
+        // getCurrentPosition (position unavailable, timeout, ...) as
+        // "denied forever". Ask the browser what the permission really is: if
+        // it is granted, the failure was not a refusal and location must
+        // still be attempted (approximate/slow fixes are not "no permission").
+        final actual = await Geolocator.checkPermission()
+            .timeout(_quickTimeout, onTimeout: () => p);
+        if (actual == LocationPermission.whileInUse || actual == LocationPermission.always) {
+          p = actual;
+        }
+      }
       return _map(p);
-    } catch (_) {
+    } catch (e) {
       return LocationPermissionUi.denied;
     }
   }
@@ -118,31 +130,78 @@ class LocationService {
     );
   }
 
+  /// The OS's cached position, only if it is within the freshness window
+  /// (2 minutes) -- available instantly, unlike a cold [getCurrent]. Null when
+  /// there is none, it is too old, or the platform has no such cache (web).
+  Future<LatLngPoint?> getLastKnownFresh() async {
+    try {
+      final last = await Geolocator.getLastKnownPosition()
+          .timeout(_quickTimeout, onTimeout: () => null);
+      if (last != null &&
+          DateTime.now().difference(last.timestamp) <= _maxLastKnownAge &&
+          Validators.isValidLatLng(last.latitude, last.longitude)) {
+        lastAccuracyMeters = last.accuracy;
+        return LatLngPoint(last.latitude, last.longitude);
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<LatLngPoint> _read({
+    required LocationAccuracy accuracy,
+    required Duration limit,
+    required String label,
+  }) async {
+    final pos = await Geolocator.getCurrentPosition(
+      locationSettings: LocationSettings(accuracy: accuracy, timeLimit: limit),
+    ).timeout(limit + const Duration(seconds: 3));
+    lastAccuracyMeters = pos.accuracy;
+    if (!Validators.isValidLatLng(pos.latitude, pos.longitude)) {
+      throw const AppException(ErrorMessages.invalidCoordinates);
+    }
+    return LatLngPoint(pos.latitude, pos.longitude);
+  }
+
   Future<LatLngPoint> getCurrent() async {
     try {
       try {
-        final pos = await Geolocator.getCurrentPosition(
-          locationSettings: const LocationSettings(
-            accuracy: LocationAccuracy.high,
-            timeLimit: Duration(seconds: 8),
-          ),
-        ).timeout(_fixTimeout);
-        lastAccuracyMeters = pos.accuracy;
-        if (!Validators.isValidLatLng(pos.latitude, pos.longitude)) {
-          throw const AppException(ErrorMessages.invalidCoordinates);
-        }
-        return LatLngPoint(pos.latitude, pos.longitude);
+        // Precise first. The limit also covers the time a user takes to answer
+        // the browser's permission prompt.
+        return await _read(
+          accuracy: LocationAccuracy.high,
+          limit: const Duration(seconds: 12),
+          label: 'high',
+        );
       } on AppException {
         rethrow;
-      } catch (_) {
-        final last = await Geolocator.getLastKnownPosition()
-            .timeout(_quickTimeout, onTimeout: () => null);
-        // Only a recent last-known fix is acceptable as "current" location.
-        if (last != null &&
-            DateTime.now().difference(last.timestamp) <= _maxLastKnownAge &&
-            Validators.isValidLatLng(last.latitude, last.longitude)) {
-          lastAccuracyMeters = last.accuracy;
-          return LatLngPoint(last.latitude, last.longitude);
+      } catch (e) {
+        if (e is PermissionDeniedException) rethrow;
+        // Precise fix unavailable/slow (Safari often reports "position
+        // unavailable" or times out for high accuracy): an approximate fix is
+        // still a location and must not be treated as "no location".
+        try {
+          return await _read(
+            accuracy: LocationAccuracy.low,
+            limit: const Duration(seconds: 10),
+            label: 'low',
+          );
+        } on AppException {
+          rethrow;
+        } catch (e2) {
+          if (e2 is PermissionDeniedException) rethrow;
+        }
+        try {
+          final last = await Geolocator.getLastKnownPosition()
+              .timeout(_quickTimeout, onTimeout: () => null);
+          // Only a recent last-known fix is acceptable as "current" location.
+          if (last != null &&
+              DateTime.now().difference(last.timestamp) <= _maxLastKnownAge &&
+              Validators.isValidLatLng(last.latitude, last.longitude)) {
+            lastAccuracyMeters = last.accuracy;
+            return LatLngPoint(last.latitude, last.longitude);
+          }
+        } catch (_) {
+          // No usable last-known position (unsupported on web): fall through.
         }
         throw const AppException(ErrorMessages.location);
       }

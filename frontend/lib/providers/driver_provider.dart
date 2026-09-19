@@ -15,6 +15,7 @@ import '../repositories/passenger_repository.dart';
 import '../services/dev/dev_location_override.dart';
 import '../services/location_service.dart';
 import 'auth_provider.dart';
+import 'device_location_provider.dart';
 import 'service_provider.dart';
 
 /// Driver session state: presence-only live map. The driver sees every
@@ -35,7 +36,19 @@ class DriverSession {
     this.offline = false,
     this.sessionExpired = false,
     this.permission = LocationPermissionUi.unknown,
+    this.gpsReady = false,
+    this.gpsFailed = false,
   });
+
+  /// The last attempt to get a fix failed (GPS off / no signal). Start is then
+  /// offered again (a tap retries and reports the error) instead of staying
+  /// stuck on the locating state.
+  final bool gpsFailed;
+
+  /// A usable (within the freshness window) location is already prepared, so
+  /// "ابدأ السيرفس" can send immediately. False while the first fix is still
+  /// being acquired and again if the prepared fix ages out.
+  final bool gpsReady;
 
   final Driver? driver;
   final Direction direction;
@@ -73,8 +86,12 @@ class DriverSession {
     bool? offline,
     bool? sessionExpired,
     LocationPermissionUi? permission,
+    bool? gpsReady,
+    bool? gpsFailed,
   }) {
     return DriverSession(
+      gpsFailed: gpsFailed ?? this.gpsFailed,
+      gpsReady: gpsReady ?? this.gpsReady,
       driver: driver ?? this.driver,
       direction: direction ?? this.direction,
       waiting: waiting ?? this.waiting,
@@ -100,30 +117,54 @@ class DriverController extends Notifier<DriverSession> {
   bool _seatsWriting = false;
   LatLngPoint? _lastPoint;
 
-  /// Latest fix seen from the continuous GPS stream and when. "ابدأ السيرفس"
-  /// reuses it instead of asking the OS for a brand-new fix on every tap (which
-  /// takes 1-2 s on a phone). Same freshness rule as LocationService's
-  /// last-known-position (2 minutes); older than that -> a real fix is awaited.
-  LatLngPoint? _fix;
-  DateTime? _fixAt;
-  static const _maxFixAge = Duration(minutes: 2);
-
   /// Set from the moment "إنهاء السيرفس" is tapped until it resolves, so no
   /// heartbeat/location write can race the end request.
   bool _ending = false;
 
   late final PassengerRepository _passengers;
-  late final LocationService _location;
+  late final DeviceLocationSession _device;
+  bool _disposed = false;
 
-  void _rememberFix(LatLngPoint point) {
-    _fix = point;
-    _fixAt = DateTime.now();
+  /// Bumped on every line change so a slower, superseded switch/hydrate can
+  /// never overwrite (or tear down) the state of the newer one.
+  int _gen = 0;
+
+  /// The line this controller last hydrated (id, direction) and its driver
+  /// record. Re-selecting exactly that line reuses it instead of wiping and
+  /// refetching everything.
+  String? _loadedServiceId;
+  Direction? _loadedDirection;
+  Driver? _loadedDriver;
+
+  /// The physical fix lives in [DeviceLocationSession], not here: choosing,
+  /// clearing or re-choosing a line never touches it. "ابدأ السيرفس" reuses the
+  /// session's fix when it is fresh (same 2-minute rule) and only otherwise
+  /// awaits the one shared in-flight request.
+  LatLngPoint? _freshFix() => _device.freshFix;
+
+  void _syncReadiness() {
+    if (_disposed) return;
+    final ready = _device.ready.value;
+    final failed = _device.failed.value;
+    if (ready != state.gpsReady || failed != state.gpsFailed) {
+      state = state.copyWith(gpsReady: ready, gpsFailed: failed);
+    }
   }
 
-  LatLngPoint? _freshFix() {
-    final at = _fixAt;
-    if (_fix == null || at == null) return null;
-    return DateTime.now().difference(at) <= _maxFixAge ? _fix : null;
+  /// Dashboard/hydrate warm-up: permission, then the shared session's stream
+  /// and fix preparation. Nothing here is specific to a service, and a fix
+  /// that already exists is simply preserved.
+  Future<LocationPermissionUi> _warmLocation() async {
+    LatencyTrace.stage('driver-warm-begin');
+    final perm = await _device.service.checkPermission();
+    if (_disposed) return perm;
+    LatencyTrace.stage('permission-checked $perm');
+    state = state.copyWith(permission: perm);
+    if (perm == LocationPermissionUi.granted) {
+      unawaited(_device.prepare());
+      _ensureGpsWatch();
+    }
+    return perm;
   }
 
   @override
@@ -131,29 +172,51 @@ class DriverController extends Notifier<DriverSession> {
     // Captured now: a ref cannot be read while/after the provider is disposed,
     // and _cleanup (also run from onDispose) needs both.
     _passengers = ref.read(passengerRepositoryProvider);
-    _location = ref.read(locationServiceProvider);
+    _device = ref.read(deviceLocationProvider);
+    _device.ready.addListener(_syncReadiness);
+    _device.failed.addListener(_syncReadiness);
     ref.onDispose(() {
+      _disposed = true;
+      _device.ready.removeListener(_syncReadiness);
+      _device.failed.removeListener(_syncReadiness);
       unawaited(_cleanup());
     });
     ref.listen<ServiceRoute?>(selectedServiceProvider, (previous, next) {
       if (previous?.id == next?.id) return;
+      devLog('[GPS-LIFECYCLE] service-change old=${previous?.id} new=${next?.id}');
       unawaited(_switchService());
     });
     Future.microtask(_hydrate);
-    return DriverSession(loading: false, direction: _chosenDirection());
+    return DriverSession(
+      loading: false,
+      direction: _chosenDirection(),
+      gpsReady: _device.ready.value,
+      gpsFailed: _device.failed.value,
+    );
   }
 
   Direction _chosenDirection() =>
       ref.read(selectedServiceProvider.notifier).chosenDirection;
 
-  /// Leave the previous line completely before joining the new one: the
-  /// passenger partition is unsubscribed, GPS writing stops, and the driver
-  /// record plus the waiting list are dropped rather than carried across. The
-  /// UI only allows this while off shift (and the server refuses a second
-  /// shift anyway -- see drivers/shift.py), so no live shift is abandoned.
+  /// Service state only: leave the previous line's realtime partition, drop its
+  /// markers/waiting list and driver record. The device location (fix, stream,
+  /// readiness, permission) is deliberately NOT touched -- a physical position
+  /// is not invalid because another line was chosen. The UI only allows this
+  /// while off shift (and the server refuses a second shift anyway -- see
+  /// drivers/shift.py), so no live shift is abandoned.
   Future<void> _switchService() async {
+    final gen = ++_gen;
     await _cleanup();
-    state = DriverSession(loading: false, direction: _chosenDirection());
+    if (gen != _gen || _disposed) return;
+    state = DriverSession(
+      loading: false,
+      direction: _chosenDirection(),
+      permission: state.permission,
+      gpsReady: _device.ready.value,
+      gpsFailed: _device.failed.value,
+      liveGps: state.liveGps,
+      heading: state.heading,
+    );
     if (ref.read(selectedServiceProvider) == null) return;
     await _hydrate();
   }
@@ -169,15 +232,31 @@ class DriverController extends Notifier<DriverSession> {
       );
       return;
     }
+    final gen = _gen;
     // [DEV-GPS] identity + which location source this session resolved to.
     logDevLocationOverrideStatus(driverEmail: user.email);
+    final sameLine =
+        _loadedServiceId == service.id && _loadedDirection == _chosenDirection();
+    if (sameLine && _loadedDriver != null) {
+      // Same line + direction re-selected: the driver record is already known,
+      // so Start is available at once; the refetch below only refreshes it.
+      devLog('[GPS-LIFECYCLE] same-service-noop');
+      state = state.copyWith(driver: _loadedDriver);
+    }
+    // Location warm-up starts NOW, in parallel with the driver REST fetch --
+    // not after it, and never on the Start tap.
+    final permFuture = _warmLocation();
     try {
       final driver = await ref.read(driverRepositoryProvider).getByUserAndService(
             userId: user.id,
             serviceId: service.id,
           );
+      if (gen != _gen || _disposed) return;
       final isAlreadyActive =
           driver != null && driver.status != DriverStatus.offline;
+      _loadedServiceId = service.id;
+      _loadedDirection = _chosenDirection();
+      _loadedDriver = driver;
       state = DriverSession(
         driver: driver,
         // On shift, the server's stored direction is the one the driver is
@@ -187,20 +266,28 @@ class DriverController extends Notifier<DriverSession> {
             (isAlreadyActive ? driver.direction : null) ?? _chosenDirection(),
         tracking: isAlreadyActive,
         loading: false,
+        // Keep what the warm-up already learned.
+        permission: state.permission,
+        gpsReady: _device.ready.value,
+        gpsFailed: _device.failed.value,
+        liveGps: state.liveGps,
+        heading: state.heading,
       );
       _listenWaiting(service.id);
-      final perm = await ref.read(locationServiceProvider).checkPermission();
-      state = state.copyWith(permission: perm);
-      if (perm == LocationPermissionUi.granted) {
-        await _ensureGpsWatch();
-        unawaited(_seedFirstFix());
-        if (isAlreadyActive) _ensureHeartbeat();
+      final perm = await permFuture;
+      if (gen != _gen || _disposed) return;
+      if (perm == LocationPermissionUi.granted && isAlreadyActive) {
+        _ensureHeartbeat();
       }
     } catch (e) {
+      if (gen != _gen || _disposed) return;
       state = DriverSession(
         loading: false,
         error: e is AppException ? e.message : ErrorMessages.network,
         offline: true,
+        permission: state.permission,
+        gpsReady: _device.ready.value,
+        gpsFailed: _device.failed.value,
       );
     }
   }
@@ -252,10 +339,11 @@ class DriverController extends Notifier<DriverSession> {
   }
 
   Future<LocationPermissionUi> ensureLocation() async {
-    final perm = await ref.read(locationServiceProvider).requestPermission();
+    final perm = await _device.service.requestPermission();
     state = state.copyWith(permission: perm);
     if (perm == LocationPermissionUi.granted) {
-      await _ensureGpsWatch();
+      unawaited(_device.prepare());
+      _ensureGpsWatch();
     }
     return perm;
   }
@@ -295,9 +383,12 @@ class DriverController extends Notifier<DriverSession> {
       // Latest fresh fix from the running GPS stream; only when there is none
       // (never had one / older than the freshness window) wait for a real fix.
       // No fake or default coordinate is ever substituted.
+      // (Awaits the warm-up's in-flight request if there is one, rather than
+      // starting a second OS request.)
       final reused = _freshFix();
-      final point = reused ?? await ref.read(locationServiceProvider).getCurrent();
-      _rememberFix(point);
+      devLog('[GPS-LIFECYCLE] start-tap gpsReady=${_device.ready.value} '
+          'reused=${reused != null}');
+      final point = reused ?? await _device.acquire();
       _lastPoint = point;
       LatencyTrace.mark(reused != null ? 'gps-reused' : 'gps-acquired');
       // [DEV-GPS] the single most decision-critical write: this is the exact
@@ -323,7 +414,7 @@ class DriverController extends Notifier<DriverSession> {
       );
       // On shift now: the server grants the partition's passenger events.
       _listenWaiting(started.serviceId);
-      await _ensureGpsWatch();
+      _ensureGpsWatch();
       _ensureHeartbeat();
     } catch (e) {
       state = state.copyWith(
@@ -336,51 +427,33 @@ class DriverController extends Notifier<DriverSession> {
     }
   }
 
-  /// Ask for one fix as soon as the dashboard opens (the stream alone may not
-  /// emit until the driver moves), so a fresh fix normally already exists by
-  /// the time "ابدأ السيرفس" is pressed. One request, no extra polling.
-  Future<void> _seedFirstFix() async {
-    if (_freshFix() != null) return;
-    try {
-      final p = await ref.read(locationServiceProvider).getCurrent();
-      if (_fix == null) _rememberFix(p);
-    } catch (_) {
-      // No fix yet: startService will wait for a real one, never fake one.
-    }
-  }
-
-  Future<void> _ensureGpsWatch() async {
-    if (_gpsSub != null) return;
-    final location = ref.read(locationServiceProvider);
-    // [DEV-GPS] diagnostics, remove with the dev location override.
-    devLog('[DEV-GPS] watch source = ${location.runtimeType}');
-    _gpsSub = location
-        .watch(
-          intervalSeconds: MapConstants.locationIntervalSeconds,
-          distanceFilter: MapConstants.locationDistanceFilterMeters,
-        )
-        .listen(
-      (point) {
-        final heading = _headingFor(point);
-        _lastPoint = point;
-        _rememberFix(point);
-        state = state.copyWith(liveGps: point, heading: heading);
-        // [DEV-GPS] what the self-marker will draw at.
-        devLog('[DEV-GPS] watch emitted -> ${point.latitude}, ${point.longitude}');
-        if (state.tracking) {
-          unawaited(_maybeWrite(point, heartbeat: false));
-        }
-      },
-      onError: (_) {
-        state = state.copyWith(error: ErrorMessages.location);
-      },
+  /// Listen to the shared device-location session (and make sure its one OS
+  /// stream is running). Cancelling this subscription only detaches this
+  /// controller; it never stops the device stream or forgets the fix.
+  void _ensureGpsWatch() {
+    _device.ensureWatch(
+      intervalSeconds: MapConstants.locationIntervalSeconds,
+      distanceFilter: MapConstants.locationDistanceFilterMeters,
     );
+    if (_gpsSub != null) return;
+    // [DEV-GPS] diagnostics, remove with the dev location override.
+    devLog('[DEV-GPS] watch source = ${_device.service.runtimeType}');
+    _gpsSub = _device.fixes.listen((point) {
+      final heading = _headingFor(point);
+      _lastPoint = point;
+      state = state.copyWith(liveGps: point, heading: heading);
+      // [DEV-GPS] what the self-marker will draw at.
+      devLog('[DEV-GPS] watch emitted -> ${point.latitude}, ${point.longitude}');
+      if (state.tracking) {
+        unawaited(_maybeWrite(point, heartbeat: false));
+      }
+    });
   }
 
   /// Device heading when moving; otherwise the bearing between successive fixes
   /// (at least a few metres apart so GPS jitter does not spin the marker).
   double? _headingFor(LatLngPoint point) {
-    final device = ref.read(locationServiceProvider).lastHeading;
+    final device = _device.service.lastHeading;
     if (device != null) return device;
     final previous = _lastPoint;
     if (previous != null &&
@@ -516,8 +589,10 @@ class DriverController extends Notifier<DriverSession> {
         waiting: const [],
         error: null,
       );
-      // Off the critical path, after confirmation:
-      unawaited(_stopGps());
+      // Off the critical path, after confirmation. Ending the shift makes the
+      // driver operationally inactive; it does NOT forget the device location
+      // (the shared session keeps its fix and stream, so a restart is instant).
+      _pauseTracking();
       unawaited(() async {
         try {
           await ref.read(reportRepositoryProvider).create(
@@ -545,13 +620,11 @@ class DriverController extends Notifier<DriverSession> {
     }
   }
 
-  Future<void> _stopGps() async {
+  /// Stop writing locations to the server (heartbeat + write gate). The
+  /// device location session is untouched.
+  void _pauseTracking() {
     _heartbeat?.cancel();
     _heartbeat = null;
-    final gps = _gpsSub;
-    _gpsSub = null;
-    await gps?.cancel();
-    await ref.read(locationServiceProvider).stop();
     _gate.reset();
   }
 
@@ -560,19 +633,23 @@ class DriverController extends Notifier<DriverSession> {
       try {
         await endService();
       } catch (_) {
-        // Leaving the screen still releases GPS and the subscription below.
+        // Leaving the screen still releases the subscription below.
       }
     }
-    await _stopGps();
+    _pauseTracking();
+    final gps = _gpsSub;
+    _gpsSub = null;
+    await gps?.cancel();
     final wait = _waitSub;
     _waitSub = null;
     await wait?.cancel();
     await ref.read(passengerRepositoryProvider).disposeWatch();
   }
 
+  /// Service-scoped teardown only (realtime partition, tracking writes). The
+  /// device-location session is shared and outlives every service change.
   Future<void> _cleanup() async {
     final passengers = _passengers;
-    final location = _location;
     _heartbeat?.cancel();
     _heartbeat = null;
     final wait = _waitSub;
@@ -582,7 +659,6 @@ class DriverController extends Notifier<DriverSession> {
     await wait?.cancel();
     await gps?.cancel();
     await passengers.disposeWatch();
-    await location.stop();
   }
 }
 

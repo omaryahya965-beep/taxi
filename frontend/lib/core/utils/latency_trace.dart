@@ -41,6 +41,14 @@ class LatencyTrace {
     print('[LATENCY][$label] $step at=$at$since');
   }
 
+  /// Cold-start stage stamp outside any action (screen open, permission, GPS
+  /// warm-up), same epoch-ms scale as [mark].
+  static void stage(String step) {
+    if (!latencyLogsEnabled) return;
+    // ignore: avoid_print
+    print('[LATENCY][startup] $step at=${DateTime.now().millisecondsSinceEpoch}');
+  }
+
   static void end() {
     if (!latencyLogsEnabled) return;
     _id = null;

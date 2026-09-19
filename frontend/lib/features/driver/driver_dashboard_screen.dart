@@ -290,6 +290,7 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
           tracking: s.tracking,
           loading: s.loading,
           permission: s.permission,
+          locating: !s.gpsReady && !s.gpsFailed,
           direction: s.direction,
           waitingCount: s.waiting.length,
         )));
@@ -681,7 +682,7 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                               const SizedBox(height: AppDesignTokens.space16),
 
                               // Dynamic Unified CTA Button
-                              _buildPrimaryActionButton(view.loading, view.permission, view.tracking),
+                              _buildPrimaryActionButton(view.loading, view.permission, view.tracking, view.locating),
                             ],
                           ),
                   ),
@@ -698,9 +699,16 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
     bool loading,
     LocationPermissionUi permission,
     bool tracking,
+    bool locating,
   ) {
-    // 1. Loading state
-    if (loading) {
+    // 1. Loading state, or GPS still being prepared (Start would otherwise
+    // block for seconds after the tap): a lightweight disabled state instead.
+    final preparingGps = !loading &&
+        !tracking &&
+        locating &&
+        (permission == LocationPermissionUi.granted ||
+            permission == LocationPermissionUi.unknown);
+    if (loading || preparingGps) {
       return SizedBox(
         width: double.infinity,
         height: AppDesignTokens.primaryCtaHeight,
@@ -711,7 +719,7 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
             shape: RoundedRectangleBorder(borderRadius: AppDesignTokens.br16),
           ),
           onPressed: null,
-          child: const Row(
+          child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               SizedBox(
@@ -724,7 +732,7 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
               ),
               SizedBox(width: AppDesignTokens.space12),
               Text(
-                'جاري تجهيز الخدمة...',
+                locating ? 'جاري تحديد موقعك...' : 'جاري تجهيز الخدمة...',
                 style: TextStyle(
                   color: Colors.white,
                   fontWeight: FontWeight.bold,

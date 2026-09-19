@@ -187,3 +187,35 @@ immediately after commit, independent of the scheduler/heartbeat, scoped to
 the correct group only). Frontend:
 `frontend/test/realtime_latency_test.dart` (keyed store updates are applied
 directly per delta; a single delta never triggers a snapshot reload).
+
+## Cold-start GPS preparation (driver + passenger)
+
+The first "ابدأ السيرفس" used to wait seconds for a cold high-accuracy
+`getCurrentPosition` (the OS's cached position was only a post-failure
+fallback, the warm-up ran serially behind the driver REST fetch, and the UI
+gave no hint). Now `DriverController._hydrate` starts `_warmLocation` in
+parallel with that fetch: permission -> GPS stream, the OS last-known position
+(accepted only within the 2 min freshness rule) and one fresh fix requested at
+once. `DriverSession.gpsReady` is true once a fresh-enough fix exists; until
+then the button shows a disabled "جاري تحديد موقعك...", and after a failed
+attempt (`gpsFailed`) Start is offered again. Start reuses the prepared fix
+(no `getCurrent` on tap); with none it awaits the *same* in-flight request
+(`_acquireFix`, deduped). A stale-timer refreshes an aged-out fix in the
+background while off shift. Passenger `_ensureGpsWatch` uses the same
+last-known + concurrent-fresh-fix strategy via `LocationService.getLastKnownFresh`.
+`DEV_LATENCY_LOGS` also prints `[LATENCY][startup]` stages. Not yet measured on
+a physical phone.
+
+### GPS lifecycle is separate from service selection
+
+The physical fix, its timestamp, `gpsReady` and the one OS location stream live
+in `DeviceLocationSession` (`frontend/lib/providers/device_location_provider.dart`,
+`deviceLocationProvider`), not in `DriverController`/`PassengerController`.
+Choosing, clearing or re-choosing a line, ending a shift, and leaving a
+dashboard never stop the stream or clear the fix; a real line change resets only
+service state (realtime partition, markers, driver record). Re-selecting the
+same line + direction reuses the known driver record so Start is available at
+once. The stream and fix are stopped/cleared on logout (or provider disposal),
+and the passenger's "أنا هون" stops the stream (battery) but keeps the fix.
+`[GPS-LIFECYCLE]` debug logs trace watch-start/stop, fix-preserved/cleared,
+service-change, same-service-noop and start-tap.
