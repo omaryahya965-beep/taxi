@@ -1,0 +1,24 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "if [ ! -d .flutter ]; then git clone --depth 1 --branch 3.47.2 https://github.com/flutter/flutter.git .flutter; fi && .flutter/bin/flutter config --no-analytics --enable-web && .flutter/bin/flutter pub get",
+  "buildCommand": "touch .env && .flutter/bin/flutter build web --release --dart-define=API_BASE_URL=https://omarservices-api.vercel.app",
+  "outputDirectory": "build/web",
+  "cleanUrls": false,
+  "trailingSlash": false,
+  "rewrites": [{ "source": "/(.*)", "destination": "/index.html" }],
+  "headers": [
+    {
+      "source": "/(index.html|flutter_bootstrap.js|flutter_service_worker.js|version.json|manifest.json)",
+      "headers": [{ "key": "Cache-Control", "value": "no-cache, must-revalidate" }]
+    },
+    {
+      "source": "/(.*)",
+      "headers": [
+        { "key": "X-Content-Type-Options", "value": "nosniff" },
+        { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" },
+        { "key": "Permissions-Policy", "value": "geolocation=(self)" }
+      ]
+    }
+  ]
+}

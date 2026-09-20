@@ -1,0 +1,13 @@
+.venv
+.env
+.env.*
+.vercel
+.git
+.pytest_cache
+__pycache__
+*.pyc
+tests
+route_previews
+.claude
+.agents
+skills-lock.json
