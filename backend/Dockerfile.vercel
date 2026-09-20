@@ -16,4 +16,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
 
+# Collect admin static files at build time (WhiteNoise serves them). The values
+# below exist only for this build step and are not used at runtime.
+RUN DJANGO_SECRET_KEY=build-only DJANGO_DEBUG=false DJANGO_ALLOWED_HOSTS=localhost     DATABASE_URL=postgis://build:build@localhost/build     python manage.py collectstatic --noinput
+
 CMD ["sh", "-c", "exec daphne -b 0.0.0.0 -p ${PORT:-80} config.asgi:application"]
