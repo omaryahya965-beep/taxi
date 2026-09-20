@@ -1,12 +1,10 @@
-import hmac
-import os
-
 from django.db import connection
 from django.utils import timezone
 from rest_framework.decorators import api_view, authentication_classes, permission_classes, throttle_classes
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
+from common.cron_auth import has_valid_cron_secret
 from drivers.shift import mark_stale_drivers_offline
 from passengers.lifecycle import expire_due_requests
 from passengers.retention import run_retention_cleanup
@@ -30,9 +28,7 @@ def cron_maintenance(request):
     """One pass of the scheduler jobs, called by Vercel Cron (which cannot host
     the long-running ``run_scheduler`` loop). Closed unless ``CRON_SECRET`` is set
     and sent as ``Authorization: Bearer <secret>``."""
-    secret = os.environ.get("CRON_SECRET", "")
-    supplied = request.headers.get("Authorization", "")
-    if not secret or not hmac.compare_digest(supplied, f"Bearer {secret}"):
+    if not has_valid_cron_secret(request):
         return Response(status=404)
     return Response(
         {
