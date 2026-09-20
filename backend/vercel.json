@@ -1,4 +1,6 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "services": { "api": { "root": ".", "entrypoint": "Dockerfile.vercel" } },
+  "rewrites": [{ "source": "/(.*)", "destination": { "service": "api" } }],
   "crons": [{ "path": "/api/internal/cron/", "schedule": "0 3 * * *" }]
 }
