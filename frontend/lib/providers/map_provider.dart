@@ -26,6 +26,7 @@ final passengerMarkersProvider = Provider<MarkerList>((ref) {
   // location bug this avoids -- see docs/MAPS_AND_GEO.md "Mobile startup".
   final loc = session.userLocation;
   final req = session.myRequest;
+  final pickup = session.pickupSelection;
 
   final userMarker = loc == null
       ? null
@@ -36,10 +37,31 @@ final passengerMarkersProvider = Provider<MarkerList>((ref) {
           title: AppStringsLocal.currentLocation,
         );
 
-  // The passenger's own request always carries their own exact point (this
-  // is their own submitted location, never subject to the driver-only
-  // visibility gate); the null check is defensive only.
-  if (req != null && req.isActive && req.hasLocation) {
+  if (pickup != null) {
+    // Choosing/confirming a pickup point: the movable marker represents the
+    // future confirmed location, kept visually distinct from (and, when
+    // essentially co-located, in front of) the live GPS dot.
+    final dist = loc == null
+        ? double.infinity
+        : GeoUtils.distanceMeters(
+            fromLat: loc.latitude,
+            fromLng: loc.longitude,
+            toLat: pickup.selected.latitude,
+            toLng: pickup.selected.longitude,
+          );
+    if (userMarker != null && dist >= _duplicateMarkerMeters) markers.add(userMarker);
+    markers.add(
+      MapMarkerData(
+        id: kPickupSelectionMarkerId,
+        position: MapLatLng(pickup.selected.latitude, pickup.selected.longitude),
+        kind: MapMarkerKind.pickupSelection,
+        title: AppStringsLocal.pickupSelection,
+      ),
+    );
+  } else if (req != null && req.isActive && req.hasLocation) {
+    // The passenger's own request always carries their own exact point (this
+    // is their own submitted location, never subject to the driver-only
+    // visibility gate); the null check is defensive only.
     final dist = loc == null
         ? double.infinity
         : GeoUtils.distanceMeters(
@@ -49,7 +71,8 @@ final passengerMarkersProvider = Provider<MarkerList>((ref) {
             toLng: req.longitude!,
           );
     if (userMarker != null && dist >= _duplicateMarkerMeters) markers.add(userMarker);
-    // Exact submitted pickup point.
+    // Exact confirmed pickup point (may differ from raw GPS -- the
+    // passenger's manually chosen "meet me here" location).
     markers.add(
       MapMarkerData(
         id: req.id,
@@ -139,6 +162,7 @@ final driverMarkersProvider = Provider<MarkerList>((ref) {
 class AppStringsLocal {
   static const currentLocation = 'الموقع الحالي';
   static const waitingPassenger = 'راكب ينتظر';
+  static const pickupSelection = 'مكان الالتقاء';
 }
 
 Color statusColor(DriverStatus status) {

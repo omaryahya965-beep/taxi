@@ -126,6 +126,38 @@ class RouteConfig {
   /// Camera focus point, or null when the service has no geometry at all.
   LatLngPoint? get center => configuredCenter ?? bounds?.center;
 
+  /// Whether [lat]/[lng] falls inside the service-area polygon exactly as the
+  /// backend generated it (`serviceAreaShapes` -- the same persisted artifact
+  /// `services.geometry.covers_point` validates against server-side; see
+  /// AGENTS.md "one geometry source of truth"). Used only to give the
+  /// passenger immediate feedback while choosing a pickup point on the map --
+  /// the server independently re-validates the confirmed point and remains
+  /// the final authority regardless of what this returns.
+  ///
+  /// When the service has no area geometry at all, every point is treated as
+  /// allowed, mirroring `covers_point`'s "True when no area is defined".
+  bool containsPoint(double lat, double lng) {
+    if (serviceAreaShapes.isEmpty) return true;
+    for (final ring in serviceAreaShapes) {
+      if (_ringContainsPoint(ring, lat, lng)) return true;
+    }
+    return false;
+  }
+
+  /// Standard even-odd ray-casting point-in-polygon test (PNPOLY).
+  static bool _ringContainsPoint(List<LatLngPoint> ring, double lat, double lng) {
+    var inside = false;
+    for (var i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      final yi = ring[i].latitude, xi = ring[i].longitude;
+      final yj = ring[j].latitude, xj = ring[j].longitude;
+      final crosses = (yi > lat) != (yj > lat);
+      if (crosses && lng < (xj - xi) * (lat - yi) / (yj - yi) + xi) {
+        inside = !inside;
+      }
+    }
+    return inside;
+  }
+
   /// Whether a position is close enough to the service to centre the map on it.
   bool isNearService(double lat, double lng) {
     final c = center;

@@ -4,15 +4,30 @@ Snapshot, not history. Update this file after any substantial change instead
 of appending to it forever — if a section grows stale, rewrite it, don't
 accrete.
 
-_Last updated: 2026-09-19 (final stabilization pass: Batn al-Hawa's
-`service_area_width_m` tuned 300 m → 200 m and its polygon/bounds
-recomputed and re-verified; dev-GPS diagnostics strengthened after tracing a
-real Chrome/Edge same-position report to stale `flutter run` processes, not
-a code bug; full architecture/isolation/mobile-performance review found
-already-correct)._
+_Last updated: 2026-09-23 (passenger pickup-location selection added: "أنا
+هون" is now GPS-seed → adjust on map → confirm, reusing the existing
+`wait_here` validation/storage unchanged; see "Passenger pickup-location
+selection" in `MAPS_AND_GEO.md`). Previous snapshot (2026-09-19, still
+current otherwise): Batn al-Hawa's `service_area_width_m` tuned 300 m →
+200 m and its polygon/bounds recomputed and re-verified; dev-GPS diagnostics
+strengthened after tracing a real Chrome/Edge same-position report to stale
+`flutter run` processes, not a code bug; full architecture/isolation/
+mobile-performance review found already-correct._
 
 ## What currently works (verified, not just implemented)
 
+* **"أنا هون" is a two-step confirm, not one tap** (2026-09-23): pressing it
+  opens pickup-location selection on the map (GPS-seeded, or the service's
+  map center when GPS is denied/unavailable) instead of registering
+  immediately; the passenger may tap the map or long-press-drag the marker to
+  adjust the exact meeting point (validated client-side against the same
+  persisted service-area polygon, `RouteConfig.containsPoint`), then presses
+  "تأكيد مكان الالتقاء" to actually go WAITING with that confirmed point.
+  "استخدام موقعي الحالي" resets the marker to a fresh GPS fix. The backend's
+  `wait_here` was already the sole place a submitted point is validated
+  (`_check_service_area`/`_check_corridor`) and stored — no backend/schema
+  change was needed for this feature, only the frontend flow around the same
+  endpoint. See `docs/MAPS_AND_GEO.md` "Passenger pickup-location selection".
 * Presence-only live map: passenger "أنا هون" → visible to every eligible
   driver in the partition; "إلغاء" or expiry removes them immediately.
   Driver "ابدأ السيرفس" → visible to every guest/driver client watching the
@@ -113,8 +128,8 @@ before relying on them for a decision.
 
 | Suite | Count | Command |
 |---|---|---|
-| Backend (`pytest`) | **145 passed** | includes `test_presence.py` (now also the driver-side `outside_service_area` gate on "ابدأ السيرفس"), `test_realtime_latency.py`, `test_location_privacy.py`, `test_websocket.py`, `test_service_area.py`, `test_approach.py` (claim rules, races, cleanup, realtime), `test_persisted_geometry.py` (persisted polygon, regeneration triggers, cache flush, not-ready fail-safe), `test_driver_flow.py` (one-shift-per-driver rule across services), etc. |
-| Flutter (`flutter test`) | **142 passed** (incl. `location_lifecycle_test.dart`: GPS survives service reselection/switch, logout stops it; `cold_start_location_test.dart`: warm-up before Start, reuse, no second GPS request, locating state, failure) | `flutter analyze`: 0 issues; includes `realtime_latency_test.dart` (keyed-store immediacy), `map_layer_stability_test.dart` (mobile pan/zoom perf guard), `mobile_startup_test.dart` (no fake location marker), `approach_test.dart` (claim state/markers/action UI), `action_latency_path_test.dart` (start reuses fresh fix, end request-first), `marker_scalability_test.dart` (50/100/250/500 markers, bursts, one-update rebuild scope), `multi_service_test.dart` (line isolation, selection, shift follows the selected line) |
+| Backend (`pytest`) | **150 passed (not re-run this session — see note)** | as before, plus `test_pickup_location.py` (confirmed point stored/served exactly as submitted, driver sees it, re-confirm updates it, manipulated out-of-route point rejected, in-route point accepted) — the same `wait_here` code path already covered by `test_presence.py`/`test_wait_here.py`/`test_service_area.py`, exercised here under this feature's own scenarios. **Not executed in the 2026-09-23 pickup-location session**: no local PostGIS/Redis/Docker was available in that sandbox; the new file was verified by `pytest --collect-only` (fixtures resolve, no import errors) and by re-reading the unchanged production code path it exercises, but not by an actual test run — run `pytest` yourself before relying on the 150 count. |
+| Flutter (`flutter test`) | **163 passed**, `flutter analyze`: 0 issues | as before, plus `pickup_location_test.dart` (GPS seeds the marker; tap/drag move it; out-of-range tap/drag rejected and marker stays put; "استخدام موقعي الحالي" restores a fresh fix; confirm submits the selected point, not raw GPS; a manual selection survives a later GPS tick; GPS-denied still allows manual selection; duplicate-"أنا هون" no-ops) and `pickup_marker_interaction_test.dart` (map-tap and long-press-drag gesture wiring on `OsmLiveMapView`) — both actually run and passing in this session. |
 
 Re-run both after any backend or Flutter change — do not assume these
 numbers still hold once code has moved.

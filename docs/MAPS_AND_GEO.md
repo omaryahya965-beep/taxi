@@ -106,6 +106,41 @@ of whether the flag is set. The flag only controls whether *starting* a
 shift or presence outside the polygon is refused outright versus silently
 invisible.
 
+## Passenger pickup-location selection
+
+"أنا هون" is two steps, not one: pressing it seeds a movable marker from GPS
+(or the service's own map center when GPS is denied/unavailable) via
+`PassengerController.beginPickupSelection` (`frontend/lib/providers/
+passenger_provider.dart`), and only "تأكيد مكان الالتقاء"
+(`PassengerController.confirmPickup`) actually calls `wait_here` — with the
+**confirmed marker position**, which may differ from the raw GPS fix. Moving
+the marker (tap-to-place via `OsmLiveMapView`'s `onMapTap`, or long-press-
+then-drag on the marker itself, `MapMarkerKind.pickupSelection`) never
+touches `wait_here` directly; it only updates local state
+(`PickupSelection.selected`) through `updatePickupSelection`, which is
+rejected client-side (marker stays put, `PickupSelection.outOfRange`) when
+the point falls outside `RouteConfig.containsPoint` — a point-in-polygon test
+against `serviceAreaShapes`, i.e. the *same* persisted polygon this file's
+"one geometry source of truth" note describes, just read on the client
+instead of computed. This is a UX nicety only: `wait_here` independently
+re-validates the confirmed point server-side exactly as it always has (`_check_service_area`/`_check_corridor` above), so a stale client polygon or a
+tampered request is still rejected with `outside_service_area`/
+`outside_corridor` regardless of what the client accepted. The GPS stream
+keeps running during selection (so "استخدام موقعي الحالي" /
+`resetPickupToGps` can reuse a fresh fix and the live GPS dot, `user`
+marker, stays visible and distinct from the pickup marker) but a background
+GPS tick never overwrites an in-progress manual selection — only an explicit
+tap/drag/reset does. See `backend/tests/test_pickup_location.py` and
+`frontend/test/pickup_location_test.dart` /
+`frontend/test/pickup_marker_interaction_test.dart`.
+
+Marker drag uses a **long press**, not a plain touch-drag: the marker sits
+inside the same widget flutter_map uses for its own pan/zoom gesture
+recognition, so a bare pan gesture on it competes with (and reliably loses
+to) the map's own pan recognizer in the same gesture arena. A long press
+wins that arena instead — see the comment on `OsmLiveMapView`'s draggable
+marker branch.
+
 ## Route geometry pipeline (operator workflow, not runtime)
 
 1. `services/route_data/*.waypoints.json` — ordered mandatory waypoints.

@@ -17,6 +17,9 @@ class ServiceMapView extends StatelessWidget {
     this.onMarkerTap,
     this.onCreated,
     this.onUserGesture,
+    this.onMapTap,
+    this.draggableMarkerId,
+    this.onMarkerDrag,
   });
 
   final List<MapMarkerData> markers;
@@ -25,6 +28,13 @@ class ServiceMapView extends StatelessWidget {
   final ValueChanged<MapMarkerData>? onMarkerTap;
   final ValueChanged<MapController>? onCreated;
   final VoidCallback? onUserGesture;
+
+  /// Tap on empty map background -- used for pickup-location selection.
+  final ValueChanged<MapLatLng>? onMapTap;
+
+  /// Id of the one marker (from [markers]) that can be dragged, if any.
+  final String? draggableMarkerId;
+  final ValueChanged<MapLatLng>? onMarkerDrag;
 
   @override
   Widget build(BuildContext context) {
@@ -38,6 +48,9 @@ class ServiceMapView extends StatelessWidget {
         onMarkerTap: onMarkerTap,
         onCreated: onCreated,
         onUserGesture: onUserGesture,
+        onMapTap: onMapTap,
+        draggableMarkerId: draggableMarkerId,
+        onMarkerDrag: onMarkerDrag,
       ),
     );
   }

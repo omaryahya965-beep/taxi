@@ -102,6 +102,17 @@ class AppStrings {
   static const pickedUpNearby = 'تم تسجيل الالتقاط وتقليل مقعد متاح.';
   static const unauthorized = 'غير مصرح لك بتنفيذ هذه العملية';
   static const loading = 'جارٍ التحميل...';
+
+  // Pickup-location selection ("أنا هون" step 2): adjust the exact meeting
+  // point on the map before confirming presence.
+  static const choosePickupTitle = 'حدد المكان الذي تريد أن يلتقي بك السائق فيه';
+  static const choosePickupHint =
+      'اضغط مطوّلاً على العلامة واسحبها، أو اضغط على أي مكان في الخريطة، لتعديل مكان الالتقاء.';
+  static const confirmPickup = 'تأكيد مكان الالتقاء';
+  static const useCurrentLocation = 'استخدام موقعي الحالي';
+  static const pickupGpsUnavailable =
+      'تعذر تحديد موقعك تلقائيًا. حدد مكان الالتقاء يدويًا على الخريطة.';
+  static const cancelPickupSelection = 'رجوع';
 }
 
 class ErrorMessages {
@@ -126,6 +137,8 @@ class ErrorMessages {
   static const driverLoginRequired = 'دخول السائق يتطلب حساب بريد وكلمة مرور.';
   static const guestSessionFailed = 'تعذر بدء جلسة الراكب. حاول مرة أخرى.';
   static const tooFast = AppStrings.tooManyRequests;
+  static const outsideServiceArea =
+      'يجب أن يكون مكان الالتقاء ضمن نطاق خدمة هذا الخط أو قريبًا منه.';
 }
 
 class MapConstants {

@@ -30,6 +30,9 @@ class OsmLiveMapView extends StatefulWidget {
     this.onMarkerTap,
     this.onCreated,
     this.onUserGesture,
+    this.onMapTap,
+    this.draggableMarkerId,
+    this.onMarkerDrag,
   });
 
   final List<MapMarkerData> markers;
@@ -40,6 +43,19 @@ class OsmLiveMapView extends StatefulWidget {
 
   /// Called when the user pans/zooms the map by hand.
   final VoidCallback? onUserGesture;
+
+  /// Tapping empty map background (not a marker) -- used to place the
+  /// passenger's pickup-selection marker at the tapped point. Null outside
+  /// pickup selection, so normal map taps elsewhere are unaffected.
+  final ValueChanged<MapLatLng>? onMapTap;
+
+  /// The single marker (by id, from [markers]) that may be dragged, or null
+  /// when nothing is draggable right now.
+  final String? draggableMarkerId;
+
+  /// Called continuously while [draggableMarkerId]'s marker is being dragged,
+  /// with its new position.
+  final ValueChanged<MapLatLng>? onMarkerDrag;
 
   @override
   State<OsmLiveMapView> createState() => _OsmLiveMapViewState();
@@ -95,6 +111,11 @@ List<LatLng> _maskRing(RouteConfig? route, List<List<LatLng>> holes) {
 
 class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
   final fm.MapController _map = fm.MapController();
+
+  /// Same box as the FlutterMap widget below, used to convert a drag
+  /// gesture's global position into the local (widget-relative) offset that
+  /// `MapCamera.screenOffsetToLatLng` expects.
+  final GlobalKey _mapBoxKey = GlobalKey();
   void Function()? _onCameraIdleCallback;
   double _currentZoom = 15.0;
   Timer? _cameraIdleTimer;
@@ -322,6 +343,14 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
     } catch (_) {}
   }
 
+  /// Converts a drag gesture's screen-global position into a LatLng, or null
+  /// if the map box isn't laid out yet (should not happen once visible).
+  LatLng? _globalToLatLng(Offset global) {
+    final box = _mapBoxKey.currentContext?.findRenderObject();
+    if (box is! RenderBox || !box.attached) return null;
+    return _map.camera.screenOffsetToLatLng(box.globalToLocal(global));
+  }
+
   @override
   Future<void> zoomBy(double delta) async {
     try {
@@ -464,21 +493,48 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
 
   fm.Marker _singleMarker(MapMarkerData marker, Set<String> seenIds) {
     seenIds.add(marker.id);
+    final isDraggable = widget.onMarkerDrag != null && marker.id == widget.draggableMarkerId;
+    // The draggable marker's position changes on (almost) every frame of a
+    // drag, so it naturally misses the cache below (position is part of
+    // MapMarkerData equality) and gets a fresh gesture handler each time --
+    // no separate cache bypass needed.
     final cachedWidget = _markerWidgetCache[marker.id];
-    if (cachedWidget != null && _markerDataCache[marker.id] == marker) {
+    if (!isDraggable && cachedWidget != null && _markerDataCache[marker.id] == marker) {
       return cachedWidget;
     }
-    final size = marker.kind == MapMarkerKind.user ? 32.0 : 58.0;
+    final size = marker.kind == MapMarkerKind.user
+        ? 32.0
+        : (marker.kind == MapMarkerKind.pickupSelection ? 70.0 : 58.0);
+    final icon = Center(child: MapMarkerIcon(marker: marker));
+    // Long-press-then-drag, not a plain touch-drag: the marker sits inside
+    // the same gesture region flutter_map uses for panning the map, so a
+    // bare pan gesture on it would compete with (and often lose to) the
+    // map's own pan recognizer in the same gesture arena. A long press
+    // reliably wins that arena instead -- the map's pan/scale recognizers
+    // reject once the press has held still past the pan slop's time window,
+    // *before* any movement is reported -- and it also protects against an
+    // accidental nudge while the passenger is just panning the map near the
+    // marker. See AppStrings.choosePickupHint for the matching on-screen copy.
+    final child = isDraggable
+        ? GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onLongPressMoveUpdate: (details) {
+              final ll = _globalToLatLng(details.globalPosition);
+              if (ll != null) widget.onMarkerDrag!(MapLatLng(ll.latitude, ll.longitude));
+            },
+            child: icon,
+          )
+        : GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => widget.onMarkerTap?.call(marker),
+            child: icon,
+          );
     final built = fm.Marker(
       key: ValueKey(marker.id),
       point: LatLng(marker.position.latitude, marker.position.longitude),
       width: size,
       height: size,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: () => widget.onMarkerTap?.call(marker),
-        child: Center(child: MapMarkerIcon(marker: marker)),
-      ),
+      child: child,
     );
     _markerDataCache[marker.id] = marker;
     _markerWidgetCache[marker.id] = built;
@@ -528,6 +584,7 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
         child: ColoredBox(
           color: const Color(0xFFE8EEF4),
           child: SizedBox.expand(
+            key: _mapBoxKey,
             child: fm.FlutterMap(
               mapController: _map,
               options: fm.MapOptions(
@@ -542,6 +599,9 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
                 backgroundColor: const Color(0xFFE8EEF4),
                 cameraConstraint: _cameraConstraint,
                 onPositionChanged: _onPositionChanged,
+                onTap: widget.onMapTap == null
+                    ? null
+                    : (_, point) => widget.onMapTap!(MapLatLng(point.latitude, point.longitude)),
                 onMapReady: () {
                   devLog('[MAP-STARTUP] onMapReady (map interactive, first tiles requested) at ${DateTime.now().toIso8601String()}');
                   _mapReady = true;
@@ -623,6 +683,8 @@ class MapMarkerIcon extends StatelessWidget {
       case MapMarkerKind.passengerWaiting:
       case MapMarkerKind.passenger:
         return AppDesignTokens.waiting;
+      case MapMarkerKind.pickupSelection:
+        return AppDesignTokens.waiting;
       case MapMarkerKind.driver:
         switch (marker.status) {
           case 'available':
@@ -675,6 +737,38 @@ class MapMarkerIcon extends StatelessWidget {
           boxShadow: const [BoxShadow(color: Color(0x662563EB), blurRadius: 10, spreadRadius: 2)],
         ),
         child: const Center(child: Icon(Icons.my_location_rounded, size: 14, color: Colors.white)),
+      );
+    }
+
+    if (marker.kind == MapMarkerKind.pickupSelection) {
+      // The largest marker on the map, in the same amber/"waiting-passenger"
+      // colour and person icon as everywhere else the app shows a waiting
+      // rider -- with a loose outer halo hinting it can be dragged, so it
+      // never mistaken for the GPS dot or a driver.
+      return Stack(
+        alignment: Alignment.center,
+        clipBehavior: Clip.none,
+        children: [
+          Container(
+            width: 64,
+            height: 64,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: color.withValues(alpha: 0.16),
+            ),
+          ),
+          Container(
+            width: 48,
+            height: 48,
+            decoration: BoxDecoration(
+              color: color,
+              shape: BoxShape.circle,
+              border: Border.all(color: Colors.white, width: 3),
+              boxShadow: [BoxShadow(color: color.withValues(alpha: 0.35), blurRadius: 10, spreadRadius: 1)],
+            ),
+            child: const Icon(Icons.hail_rounded, size: 24, color: Colors.white),
+          ),
+        ],
       );
     }
 

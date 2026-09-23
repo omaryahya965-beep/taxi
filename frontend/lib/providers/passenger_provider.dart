@@ -18,6 +18,59 @@ import 'auth_provider.dart';
 import 'device_location_provider.dart';
 import 'service_provider.dart';
 
+/// The in-progress "choose exactly where to be picked up" step, between
+/// pressing "أنا هون" and confirming "تأكيد مكان الالتقاء". GPS only ever
+/// *seeds* [selected]; once open, [selected] changes only through an explicit
+/// tap/drag/reset, never from a background GPS update (see
+/// [PassengerController._ensureGpsWatch], which only ever touches
+/// [PassengerSession.userLocation]).
+class PickupSelection {
+  const PickupSelection({
+    required this.selected,
+    required this.gpsAvailable,
+    this.gpsOrigin,
+    this.outOfRange = false,
+    this.busy = false,
+  });
+
+  /// Current pickup point -- always the last point accepted as inside the
+  /// service area (or the initial seed, if the area is unknown/undefined).
+  final LatLngPoint selected;
+
+  /// Whether a real GPS fix was available to seed this selection. False only
+  /// when permission was denied or the OS could not produce a fix at all.
+  final bool gpsAvailable;
+
+  /// The latest real GPS fix, if any -- what "استخدام موقعي الحالي" restores.
+  final LatLngPoint? gpsOrigin;
+
+  /// True right after a tap/drag was rejected for landing outside the
+  /// service area; transient, cleared by the next accepted change.
+  final bool outOfRange;
+
+  /// Confirming ("تأكيد مكان الالتقاء") or re-fetching GPS is in flight.
+  final bool busy;
+
+  PickupSelection copyWith({
+    LatLngPoint? selected,
+    bool? gpsAvailable,
+    LatLngPoint? gpsOrigin,
+    bool? outOfRange,
+    bool? busy,
+  }) {
+    return PickupSelection(
+      selected: selected ?? this.selected,
+      gpsAvailable: gpsAvailable ?? this.gpsAvailable,
+      gpsOrigin: gpsOrigin ?? this.gpsOrigin,
+      // Deliberately not `?? this.outOfRange`: every explicit update clears
+      // the previous rejection unless the caller re-asserts it, so a stale
+      // warning never survives past the change that fixed it.
+      outOfRange: outOfRange ?? false,
+      busy: busy ?? this.busy,
+    );
+  }
+}
+
 class PassengerSession {
   const PassengerSession({
     this.drivers = const [],
@@ -33,6 +86,7 @@ class PassengerSession {
     this.sessionExpired = false,
     this.isLowAccuracy = false,
     this.route,
+    this.pickupSelection,
   });
 
   final List<Driver> drivers;
@@ -52,6 +106,11 @@ class PassengerSession {
 
   /// The selected service's map configuration (center/bounds from the server).
   final RouteConfig? route;
+
+  /// Non-null while the passenger is choosing/confirming their pickup point
+  /// (step 2 of "أنا هون", before the request is created). See
+  /// [PickupSelection].
+  final PickupSelection? pickupSelection;
 
   bool get isWaiting => myRequest != null && myRequest!.isActive;
 
@@ -96,6 +155,8 @@ class PassengerSession {
     bool? sessionExpired,
     bool? isLowAccuracy,
     RouteConfig? route,
+    PickupSelection? pickupSelection,
+    bool clearPickupSelection = false,
   }) {
     return PassengerSession(
       drivers: drivers ?? this.drivers,
@@ -111,6 +172,7 @@ class PassengerSession {
       sessionExpired: sessionExpired ?? this.sessionExpired,
       isLowAccuracy: isLowAccuracy ?? this.isLowAccuracy,
       route: route ?? this.route,
+      pickupSelection: clearPickupSelection ? null : (pickupSelection ?? this.pickupSelection),
     );
   }
 }
@@ -348,58 +410,178 @@ class PassengerController extends Notifier<PassengerSession> {
     unawaited(_device.prepare());
   }
 
-  /// "أنا هون": idempotent on the server; ignored while a call is in flight.
-  Future<void> waitHere() async {
-    if (state.busy) return;
+  /// Step 1 of "أنا هون": get a starting point (GPS when available) and open
+  /// pickup selection -- the passenger is NOT registered as waiting yet. A
+  /// no-op while already waiting, already selecting, or another call is in
+  /// flight (idempotent against duplicate taps, same as the old one-step
+  /// flow was).
+  Future<void> beginPickupSelection() async {
+    if (state.busy || state.pickupSelection != null || state.isWaiting) return;
     final user = ref.read(sessionProvider).user;
     final service = ref.read(selectedServiceProvider);
     if (user == null || service == null) {
       throw const AppException(ErrorMessages.unauthorized);
     }
-    LatencyTrace.begin('wait_here');
     state = state.copyWith(busy: true);
     try {
       if (state.permission != LocationPermissionUi.granted) {
         await requestPermission();
       }
-      if (state.permission != LocationPermissionUi.granted) {
-        throw const AppException(ErrorMessages.location);
-      }
-      // The latest fix from the running GPS stream when it is still fresh
-      // (this exact point, no rounding or substitution, is what drivers
-      // see); otherwise wait for a real one. Never a fake/default point.
-      final reused = _freshFix();
-      LatLngPoint loc;
-      if (reused != null) {
-        loc = reused;
-      } else {
-        try {
-          loc = await _device.acquire();
-        } on AppException {
-          final last = state.userLocation;
-          if (last == null) rethrow;
-          loc = last;
+      // GPS is best-effort here: permission denied or an unavailable fix
+      // must not block manual selection (see AGENTS.md-adjacent requirement
+      // "do not fully block the user"). Only a genuinely missing fallback
+      // (no fix AND no route geometry yet) fails outright, same as the old
+      // flow did when it had nothing to submit at all.
+      LatLngPoint? gps;
+      if (state.permission == LocationPermissionUi.granted) {
+        final reused = _freshFix();
+        if (reused != null) {
+          gps = reused;
+        } else {
+          try {
+            gps = await _device.acquire();
+          } on AppException {
+            gps = state.userLocation;
+          }
         }
       }
-      LatencyTrace.mark(reused != null ? 'gps-reused' : 'gps-acquired');
-      if (!Validators.isValidLatLng(loc.latitude, loc.longitude)) {
-        throw const AppException(ErrorMessages.invalidCoordinates);
+      if (gps != null && !Validators.isValidLatLng(gps.latitude, gps.longitude)) {
+        gps = null;
       }
-      // No optimistic request: "waiting" shows only once the server stored it.
+      final initial = gps ?? state.route?.center;
+      if (initial == null) {
+        throw const AppException(ErrorMessages.location);
+      }
+      state = state.copyWith(
+        userLocation: gps ?? state.userLocation,
+        pickupSelection: PickupSelection(
+          selected: initial,
+          gpsAvailable: gps != null,
+          gpsOrigin: gps,
+        ),
+      );
+    } finally {
+      if (state.busy) state = state.copyWith(busy: false);
+    }
+  }
+
+  /// Passenger tapped the map or dragged the pickup marker to [point].
+  /// Validated against the same service-area polygon the server enforces
+  /// (`RouteConfig.containsPoint`, generated from the identical persisted
+  /// geometry -- see AGENTS.md "one geometry source of truth"): a point
+  /// outside it is rejected client-side, the marker keeps its last accepted
+  /// position, and [PickupSelection.outOfRange] flags the message to show.
+  /// The server independently re-validates on confirm regardless.
+  void updatePickupSelection(LatLngPoint point) {
+    final sel = state.pickupSelection;
+    if (sel == null) return;
+    if (!Validators.isValidLatLng(point.latitude, point.longitude)) return;
+    final route = state.route;
+    if (route != null && !route.containsPoint(point.latitude, point.longitude)) {
+      state = state.copyWith(pickupSelection: sel.copyWith(outOfRange: true));
+      return;
+    }
+    state = state.copyWith(pickupSelection: sel.copyWith(selected: point));
+  }
+
+  /// "استخدام موقعي الحالي": snaps the pickup marker back to a fresh GPS fix,
+  /// discarding any manual adjustment.
+  Future<void> resetPickupToGps() async {
+    final sel = state.pickupSelection;
+    if (sel == null || sel.busy) return;
+    state = state.copyWith(pickupSelection: sel.copyWith(busy: true));
+    try {
+      if (state.permission != LocationPermissionUi.granted) {
+        await requestPermission();
+      }
+      LatLngPoint? gps = state.permission == LocationPermissionUi.granted ? _freshFix() : null;
+      if (gps == null && state.permission == LocationPermissionUi.granted) {
+        try {
+          gps = await _device.acquire();
+        } on AppException {
+          gps = null;
+        }
+      }
+      if (gps == null || !Validators.isValidLatLng(gps.latitude, gps.longitude)) {
+        state = state.copyWith(
+          pickupSelection: state.pickupSelection?.copyWith(busy: false),
+          error: ErrorMessages.location,
+        );
+        return;
+      }
+      state = state.copyWith(
+        userLocation: gps,
+        pickupSelection: PickupSelection(selected: gps, gpsAvailable: true, gpsOrigin: gps),
+      );
+    } finally {
+      if (state.pickupSelection?.busy == true) {
+        state = state.copyWith(pickupSelection: state.pickupSelection?.copyWith(busy: false));
+      }
+    }
+  }
+
+  /// Closes pickup selection without registering any presence.
+  void cancelPickupSelection() {
+    if (state.pickupSelection == null) return;
+    state = state.copyWith(clearPickupSelection: true);
+  }
+
+  /// Step 2 of "أنا هون": submit the CONFIRMED pickup point (the selected
+  /// marker position, not necessarily the raw GPS fix) to the server, which
+  /// independently re-validates it. Only now does the passenger become
+  /// visible to drivers.
+  Future<void> confirmPickup() async {
+    final sel = state.pickupSelection;
+    if (sel == null || state.busy) return;
+    final user = ref.read(sessionProvider).user;
+    final service = ref.read(selectedServiceProvider);
+    if (user == null || service == null) {
+      throw const AppException(ErrorMessages.unauthorized);
+    }
+    final route = state.route;
+    if (route != null && !route.containsPoint(sel.selected.latitude, sel.selected.longitude)) {
+      // Defense in depth only (e.g. route config changed mid-selection): the
+      // UI already disables confirming while out of range.
+      state = state.copyWith(pickupSelection: sel.copyWith(outOfRange: true));
+      throw const AppException(ErrorMessages.outsideServiceArea);
+    }
+    LatencyTrace.begin('wait_here');
+    state = state.copyWith(busy: true, pickupSelection: sel.copyWith(busy: true));
+    try {
+      // The server is the final authority regardless of the client-side
+      // check above (see Errors.outside_service_area / outside_corridor).
       final req = await ref.read(passengerRepositoryProvider).waitHere(
             passengerId: user.id,
             serviceId: service.id,
-            latitude: loc.latitude,
-            longitude: loc.longitude,
+            latitude: sel.selected.latitude,
+            longitude: sel.selected.longitude,
             direction: state.direction,
           );
-      state = state.copyWith(myRequest: req, userLocation: loc, busy: false);
+      state = state.copyWith(myRequest: req, busy: false, clearPickupSelection: true);
       // Battery: no continuous tracking while standing and waiting.
       await _gpsSub?.cancel();
       _gpsSub = null;
       await _device.stopWatch(reason: 'passenger-waiting');
+    } catch (e) {
+      // The server independently re-validated and rejected the point (stale
+      // client polygon, area flipped mid-session, tampered request, ...):
+      // reflect that on the marker too, not just the error toast.
+      final code = e is ApiException ? e.code : null;
+      final rejectedByServer = code == 'outside_service_area' || code == 'outside_corridor';
+      if (rejectedByServer) {
+        state = state.copyWith(pickupSelection: state.pickupSelection?.copyWith(outOfRange: true));
+      }
+      rethrow;
     } finally {
-      if (state.busy) state = state.copyWith(busy: false);
+      if (state.busy) {
+        // Preserve whatever the catch block above just set: copyWith's
+        // outOfRange defaults to clearing unless re-asserted here.
+        final current = state.pickupSelection;
+        state = state.copyWith(
+          busy: false,
+          pickupSelection: current?.copyWith(busy: false, outOfRange: current.outOfRange),
+        );
+      }
       LatencyTrace.end();
     }
   }

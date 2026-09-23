@@ -22,6 +22,7 @@ import '../../services/map/map_controller.dart';
 import '../../services/map/map_models.dart';
 import '../../services/map/map_zoom_controls.dart';
 import '../../services/map/service_map_view.dart';
+import 'widgets/pickup_selection_panel.dart';
 import 'widgets/waiting_timer_text.dart';
 
 class PassengerDashboardScreen extends ConsumerStatefulWidget {
@@ -73,7 +74,8 @@ class _PassengerDashboardScreenState
   /// partition, so it must be cancelled first rather than silently moved or
   /// left stranded where its drivers can no longer be seen.
   void _changeLine() {
-    if (ref.read(passengerControllerProvider).isWaiting) {
+    final session = ref.read(passengerControllerProvider);
+    if (session.isWaiting || session.pickupSelection != null) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('ألغِ "أنا هون" أولاً قبل تغيير خط السيرفس.'),
@@ -229,39 +231,67 @@ class _PassengerDashboardScreenState
   Future<void> _onWaitPressed() async {
     HapticFeedback.mediumImpact();
     final passenger = ref.read(passengerControllerProvider);
-    try {
-      if (passenger.isWaiting) {
+    if (passenger.isWaiting) {
+      try {
         await ref.read(passengerControllerProvider.notifier).cancelWaiting();
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(content: Text('تم إلغاء طلب الانتظار.')),
           );
         }
-        return;
+      } catch (e) {
+        if (mounted) _showError(e);
       }
-      await ref.read(passengerControllerProvider.notifier).waitHere();
+      return;
+    }
+    // Step 1 of "أنا هون": open pickup selection on the map instead of
+    // registering immediately -- see _onConfirmPickup for step 2.
+    try {
+      await ref.read(passengerControllerProvider.notifier).beginPickupSelection();
+      if (!mounted) return;
+      final sel = ref.read(passengerControllerProvider).pickupSelection;
+      if (sel != null) {
+        await _map?.recenter(
+          MapLatLng(sel.selected.latitude, sel.selected.longitude),
+          zoom: MapCamera.locationZoom,
+        );
+      }
+    } catch (e) {
+      if (mounted) _showError(e);
+    }
+  }
+
+  Future<void> _onConfirmPickup() async {
+    try {
+      await ref.read(passengerControllerProvider.notifier).confirmPickup();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text(
-              'أنت ظاهر للسائقين الآن.',
-            ),
+            content: Text('أنت ظاهر للسائقين الآن.'),
             backgroundColor: AppDesignTokens.acknowledged,
           ),
         );
       }
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              e is AppException ? e.message : ErrorMessages.generic,
-            ),
-            backgroundColor: AppDesignTokens.error,
-          ),
-        );
-      }
+      if (mounted) _showError(e);
     }
+  }
+
+  Future<void> _onUseCurrentLocationForPickup() async {
+    try {
+      await ref.read(passengerControllerProvider.notifier).resetPickupToGps();
+    } catch (e) {
+      if (mounted) _showError(e);
+    }
+  }
+
+  void _showError(Object e) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(e is AppException ? e.message : ErrorMessages.generic),
+        backgroundColor: AppDesignTokens.error,
+      ),
+    );
   }
 
   @override
@@ -280,6 +310,10 @@ class _PassengerDashboardScreenState
         nearbyCount: nearby.length,
         totalSeats: nearby.fold<int>(0, (p, d) => p + d.availableSeats),
         locating: !s.isWaiting && s.userLocation == null && s.permission == LocationPermissionUi.granted,
+        pickupActive: s.pickupSelection != null,
+        pickupGpsAvailable: s.pickupSelection?.gpsAvailable ?? true,
+        pickupOutOfRange: s.pickupSelection?.outOfRange ?? false,
+        pickupBusy: s.pickupSelection?.busy ?? false,
       );
     }));
     final service = ref.watch(selectedServiceProvider);
@@ -296,12 +330,27 @@ class _PassengerDashboardScreenState
                 final markers = ref.watch(passengerMarkersProvider);
                 final routeConfig = ref.watch(routeConfigProvider).valueOrNull;
                 final origin = ref.read(passengerControllerProvider).mapOrigin;
+                final pickingUp = view.pickupActive;
                 return ServiceMapView(
                   markers: markers,
                   routeConfig: routeConfig,
                   userLocation: origin == null ? null : MapLatLng(origin.latitude, origin.longitude),
                   onMarkerTap: _openDriver,
                   onCreated: (c) => setState(() => _map = c),
+                  // Pickup selection only: tap-to-place and drag-to-adjust the
+                  // one movable marker. Both routes update through the same
+                  // validated setter, never a raw write to the request.
+                  onMapTap: pickingUp
+                      ? (point) => ref
+                          .read(passengerControllerProvider.notifier)
+                          .updatePickupSelection(LatLngPoint(point.latitude, point.longitude))
+                      : null,
+                  draggableMarkerId: pickingUp ? kPickupSelectionMarkerId : null,
+                  onMarkerDrag: pickingUp
+                      ? (point) => ref
+                          .read(passengerControllerProvider.notifier)
+                          .updatePickupSelection(LatLngPoint(point.latitude, point.longitude))
+                      : null,
                 );
               },
             ),
@@ -372,14 +421,20 @@ class _PassengerDashboardScreenState
                         // Route Name and Quick Direction Toggle
                         Expanded(
                           child: InkWell(
-                            onTap: () {
-                              final next = view.direction == Direction.aToB
-                                  ? Direction.bToA
-                                  : Direction.aToB;
-                              ref
-                                  .read(passengerControllerProvider.notifier)
-                                  .setDirection(next);
-                            },
+                            // Switching direction mid pickup-selection would
+                            // change which drivers/partition the confirmed
+                            // point applies to; keep it stable until the
+                            // selection is confirmed or cancelled.
+                            onTap: view.pickupActive
+                                ? null
+                                : () {
+                                    final next = view.direction == Direction.aToB
+                                        ? Direction.bToA
+                                        : Direction.aToB;
+                                    ref
+                                        .read(passengerControllerProvider.notifier)
+                                        .setDirection(next);
+                                  },
                             borderRadius: AppDesignTokens.br12,
                             child: Padding(
                               padding: const EdgeInsets.symmetric(
@@ -493,13 +548,24 @@ class _PassengerDashboardScreenState
                       borderRadius: AppDesignTokens.br24,
                       border: Border.all(color: AppDesignTokens.border),
                     ),
-                    child: _buildBottomCardContent(
-                      view.isWaiting,
-                      view.driverComing,
-                      view.loading || view.busy,
-                      view.waitingSince,
-                      view.locating,
-                    ),
+                    child: view.pickupActive
+                        ? PickupSelectionPanel(
+                            gpsAvailable: view.pickupGpsAvailable,
+                            outOfRange: view.pickupOutOfRange,
+                            busy: view.pickupBusy || view.busy,
+                            onUseCurrentLocation: _onUseCurrentLocationForPickup,
+                            onConfirm: _onConfirmPickup,
+                            onCancel: () => ref
+                                .read(passengerControllerProvider.notifier)
+                                .cancelPickupSelection(),
+                          )
+                        : _buildBottomCardContent(
+                            view.isWaiting,
+                            view.driverComing,
+                            view.loading || view.busy,
+                            view.waitingSince,
+                            view.locating,
+                          ),
                   ),
                 ),
               ),

@@ -8,7 +8,17 @@ enum MapMarkerKind {
 
   /// The signed-in driver's own vehicle (rotates with heading).
   driverSelf,
+
+  /// The passenger's movable "meet me here" pickup marker, shown only while
+  /// choosing/confirming a pickup point (before "أنا هون" is confirmed).
+  /// Distinct from [user] (the live GPS dot) and [passenger] (the already
+  /// confirmed presence once waiting).
+  pickupSelection,
 }
+
+/// Marker id for the one pickup-selection marker, shared by the provider that
+/// builds it and the map view that makes it draggable.
+const String kPickupSelectionMarkerId = 'pickup-selection';
 
 enum MarkerBadge { coming, mine, claimed }
 
