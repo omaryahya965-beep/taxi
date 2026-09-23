@@ -119,6 +119,9 @@ class _FakePassengers implements PassengerRepository {
       null;
   @override
   Future<void> cancel(String requestId) async {}
+  final heartbeatCalls = <String>[];
+  @override
+  Future<void> heartbeat(String requestId) async => heartbeatCalls.add(requestId);
   @override
   Future<void> disposeWatch() async {}
 }

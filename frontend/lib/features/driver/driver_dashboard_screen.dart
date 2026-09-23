@@ -59,9 +59,7 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
   void _changeLine() {
     if (ref.read(driverControllerProvider).tracking) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('أنهِ السيرفس أولاً قبل تغيير خط العمل.'),
-        ),
+        const SnackBar(content: Text('أنهِ السيرفس أولاً قبل تغيير خط العمل.')),
       );
       return;
     }
@@ -76,113 +74,136 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
     // ever drawn once a location has actually been disclosed to this driver
     // (see driverMarkersProvider), so this is always non-null in practice.
     if (r.hasLocation) {
-      _map?.recenter(MapLatLng(r.latitude!, r.longitude!), zoom: MapCamera.localZoom);
+      _map?.recenter(
+        MapLatLng(r.latitude!, r.longitude!),
+        zoom: MapCamera.localZoom,
+      );
     }
 
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => Center(
-        child: ConstrainedBox(
-          constraints:
-              const BoxConstraints(maxWidth: AppDesignTokens.maxCardWidth),
-          child: Container(
-            margin: const EdgeInsets.all(AppDesignTokens.space16),
-            padding: const EdgeInsets.all(AppDesignTokens.space20),
-            decoration: AppDesignTokens.cardDecoration(
-              borderRadius: AppDesignTokens.br24,
-              shadows: AppDesignTokens.floatingShadow,
+      // Tapping anywhere on the sheet (not just dragging it down) closes it:
+      // Center() otherwise fills the whole route, so only its actual card
+      // (not the transparent area around it) would ever receive a tap, and
+      // the dismiss barrier underneath never gets one at all.
+      builder: (ctx) => GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => Navigator.of(ctx).pop(),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(
+              maxWidth: AppDesignTokens.maxCardWidth,
             ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    const Text(
-                      'راكب بانتظار السيرفس',
-                      style: TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold,
-                        color: AppDesignTokens.textPrimary,
-                      ),
-                    ),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: AppDesignTokens.space12,
-                        vertical: AppDesignTokens.space4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: AppDesignTokens.waitingBg,
-                        borderRadius: AppDesignTokens.br12,
-                      ),
-                      child: const Text(
-                        'بانتظار سيرفس',
+            child: Container(
+              margin: const EdgeInsets.all(AppDesignTokens.space16),
+              padding: const EdgeInsets.all(AppDesignTokens.space20),
+              decoration: AppDesignTokens.cardDecoration(
+                borderRadius: AppDesignTokens.br24,
+                shadows: AppDesignTokens.floatingShadow,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text(
+                        'راكب بانتظار السيرفس',
                         style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                          color: AppDesignTokens.waiting,
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
+                          color: AppDesignTokens.textPrimary,
                         ),
                       ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: AppDesignTokens.space16),
-                if (distanceMeters != null)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: AppDesignTokens.space8),
-                    child: Row(
-                      children: [
-                        const Icon(Icons.near_me_outlined,
-                            size: 18, color: AppDesignTokens.textSecondary),
-                        const SizedBox(width: AppDesignTokens.space8),
-                        Text(
-                          'المسافة التقريبية: ${GeoUtils.formatDistance(distanceMeters)}',
-                          style: const TextStyle(
-                            fontSize: 14,
-                            color: AppDesignTokens.textSecondary,
-                            fontWeight: FontWeight.w500,
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: AppDesignTokens.space12,
+                          vertical: AppDesignTokens.space4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AppDesignTokens.waitingBg,
+                          borderRadius: AppDesignTokens.br12,
+                        ),
+                        child: const Text(
+                          'بانتظار سيرفس',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: AppDesignTokens.waiting,
                           ),
                         ),
-                      ],
-                    ),
+                      ),
+                    ],
                   ),
-                Row(
-                  children: [
-                    const Icon(Icons.timer_outlined,
-                        size: 18, color: AppDesignTokens.textSecondary),
-                    const SizedBox(width: AppDesignTokens.space8),
-                    Text(
-                      'مدة الانتظار: ${GeoUtils.formatWaiting(r.createdAt)}',
-                      style: const TextStyle(
-                        fontSize: 14,
+                  const SizedBox(height: AppDesignTokens.space16),
+                  if (distanceMeters != null)
+                    Padding(
+                      padding: const EdgeInsets.only(
+                        bottom: AppDesignTokens.space8,
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.near_me_outlined,
+                            size: 18,
+                            color: AppDesignTokens.textSecondary,
+                          ),
+                          const SizedBox(width: AppDesignTokens.space8),
+                          Text(
+                            'المسافة التقريبية: ${GeoUtils.formatDistance(distanceMeters)}',
+                            style: const TextStyle(
+                              fontSize: 14,
+                              color: AppDesignTokens.textSecondary,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  Row(
+                    children: [
+                      const Icon(
+                        Icons.timer_outlined,
+                        size: 18,
                         color: AppDesignTokens.textSecondary,
-                        fontWeight: FontWeight.w500,
                       ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: AppDesignTokens.space8),
-                Row(
-                  children: [
-                    const Icon(Icons.navigation_outlined,
-                        size: 18, color: AppDesignTokens.textSecondary),
-                    const SizedBox(width: AppDesignTokens.space8),
-                    Text(
-                      'الوجهة: ${r.direction == Direction.aToB ? "إلى ${service?.displayToAreaAr ?? ''}" : (r.direction == Direction.bToA ? "إلى ${service?.fromAreaAr ?? ''}" : "على مسار الخط")}',
-                      style: const TextStyle(
-                        fontSize: 14,
-                        color: AppDesignTokens.primaryTealDark,
-                        fontWeight: FontWeight.w700,
+                      const SizedBox(width: AppDesignTokens.space8),
+                      Text(
+                        'مدة الانتظار: ${GeoUtils.formatWaiting(r.createdAt)}',
+                        style: const TextStyle(
+                          fontSize: 14,
+                          color: AppDesignTokens.textSecondary,
+                          fontWeight: FontWeight.w500,
+                        ),
                       ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: AppDesignTokens.space16),
-                ApproachActions(requestId: r.id),
-              ],
+                    ],
+                  ),
+                  const SizedBox(height: AppDesignTokens.space8),
+                  Row(
+                    children: [
+                      const Icon(
+                        Icons.navigation_outlined,
+                        size: 18,
+                        color: AppDesignTokens.textSecondary,
+                      ),
+                      const SizedBox(width: AppDesignTokens.space8),
+                      Text(
+                        'الوجهة: ${r.direction == Direction.aToB ? "إلى ${service?.displayToAreaAr ?? ''}" : (r.direction == Direction.bToA ? "إلى ${service?.fromAreaAr ?? ''}" : "على مسار الخط")}',
+                        style: const TextStyle(
+                          fontSize: 14,
+                          color: AppDesignTokens.primaryTealDark,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: AppDesignTokens.space16),
+                  ApproachActions(requestId: r.id),
+                ],
+              ),
             ),
           ),
         ),
@@ -262,9 +283,9 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
     try {
       await ref.read(driverControllerProvider.notifier).endService();
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('تم إنهاء الخدمة بنجاح.')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('تم إنهاء الخدمة بنجاح.')));
       }
     } catch (e) {
       if (mounted) {
@@ -284,7 +305,9 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
   Widget build(BuildContext context) {
     // Only the fields shown outside the map: GPS ticks and marker changes do
     // not rebuild the header/cockpit.
-    final view = ref.watch(driverControllerProvider.select((s) => (
+    final view = ref.watch(
+      driverControllerProvider.select(
+        (s) => (
           hasDriver: s.driver != null,
           seats: s.driver?.availableSeats ?? 0,
           tracking: s.tracking,
@@ -293,7 +316,9 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
           locating: !s.gpsReady && !s.gpsFailed,
           direction: s.direction,
           waitingCount: s.waiting.length,
-        )));
+        ),
+      ),
+    );
     final service = ref.watch(selectedServiceProvider);
     final waitingCount = view.waitingCount;
 
@@ -328,8 +353,9 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
             right: AppDesignTokens.space16,
             child: Center(
               child: ConstrainedBox(
-                constraints:
-                    const BoxConstraints(maxWidth: AppDesignTokens.maxCardWidth),
+                constraints: const BoxConstraints(
+                  maxWidth: AppDesignTokens.maxCardWidth,
+                ),
                 child: Material(
                   color: Colors.transparent,
                   child: Container(
@@ -418,9 +444,11 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                                         ),
                                       ),
                                       const SizedBox(width: 4),
-                                      const Icon(Icons.swap_horiz_rounded,
-                                          size: 16,
-                                          color: AppDesignTokens.primaryTealDark),
+                                      const Icon(
+                                        Icons.swap_horiz_rounded,
+                                        size: 16,
+                                        color: AppDesignTokens.primaryTealDark,
+                                      ),
                                     ],
                                   ),
                                   Text(
@@ -441,8 +469,11 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                         IconButton(
                           tooltip: 'تغيير خط العمل',
                           visualDensity: VisualDensity.compact,
-                          icon: const Icon(Icons.alt_route_rounded,
-                              color: AppDesignTokens.textSecondary, size: 20),
+                          icon: const Icon(
+                            Icons.alt_route_rounded,
+                            color: AppDesignTokens.textSecondary,
+                            size: 20,
+                          ),
                           onPressed: _changeLine,
                         ),
 
@@ -450,8 +481,11 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                         IconButton(
                           tooltip: 'تسجيل الخروج',
                           visualDensity: VisualDensity.compact,
-                          icon: const Icon(Icons.logout_rounded,
-                              color: AppDesignTokens.textSecondary, size: 20),
+                          icon: const Icon(
+                            Icons.logout_rounded,
+                            color: AppDesignTokens.textSecondary,
+                            size: 20,
+                          ),
                           onPressed: () async {
                             if (ref.read(driverControllerProvider).tracking) {
                               await ref
@@ -514,12 +548,13 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
           Positioned(
             left: AppDesignTokens.space16,
             right: AppDesignTokens.space16,
-            bottom: MediaQuery.of(context).padding.bottom +
-                AppDesignTokens.space16,
+            bottom:
+                MediaQuery.of(context).padding.bottom + AppDesignTokens.space16,
             child: Center(
               child: ConstrainedBox(
-                constraints:
-                    const BoxConstraints(maxWidth: AppDesignTokens.maxCardWidth),
+                constraints: const BoxConstraints(
+                  maxWidth: AppDesignTokens.maxCardWidth,
+                ),
                 child: Material(
                   type: MaterialType.card,
                   elevation: 6,
@@ -537,14 +572,16 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               const EmptyView(
-                                  message: ErrorMessages.vehicleRequired),
+                                message: ErrorMessages.vehicleRequired,
+                              ),
                               const SizedBox(height: AppDesignTokens.space12),
                               SizedBox(
                                 width: double.infinity,
                                 height: AppDesignTokens.primaryCtaHeight,
                                 child: ElevatedButton(
                                   style: ElevatedButton.styleFrom(
-                                    backgroundColor: AppDesignTokens.primaryTealDark,
+                                    backgroundColor:
+                                        AppDesignTokens.primaryTealDark,
                                     foregroundColor: Colors.white,
                                     shape: RoundedRectangleBorder(
                                       borderRadius: AppDesignTokens.br16,
@@ -554,7 +591,9 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                                       context.go(AppRoutes.driverSetup),
                                   child: const Text(
                                     'إكمال إعداد السيارة',
-                                    style: TextStyle(fontWeight: FontWeight.bold),
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                    ),
                                   ),
                                 ),
                               ),
@@ -588,7 +627,9 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                                         child: InkWell(
                                           onTap: () => ref
                                               .read(
-                                                  driverControllerProvider.notifier)
+                                                driverControllerProvider
+                                                    .notifier,
+                                              )
                                               .changeSeats(-1),
                                           borderRadius: AppDesignTokens.br12,
                                           child: const SizedBox(
@@ -597,14 +638,16 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                                             child: Icon(
                                               Icons.remove_rounded,
                                               size: 22,
-                                              color: AppDesignTokens.textPrimary,
+                                              color:
+                                                  AppDesignTokens.textPrimary,
                                             ),
                                           ),
                                         ),
                                       ),
                                       Padding(
                                         padding: const EdgeInsets.symmetric(
-                                            horizontal: 12),
+                                          horizontal: 12,
+                                        ),
                                         child: Text(
                                           '${view.seats}',
                                           style: const TextStyle(
@@ -621,7 +664,9 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                                         child: InkWell(
                                           onTap: () => ref
                                               .read(
-                                                  driverControllerProvider.notifier)
+                                                driverControllerProvider
+                                                    .notifier,
+                                              )
                                               .changeSeats(1),
                                           borderRadius: AppDesignTokens.br12,
                                           child: const SizedBox(
@@ -630,7 +675,8 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                                             child: Icon(
                                               Icons.add_rounded,
                                               size: 22,
-                                              color: AppDesignTokens.textPrimary,
+                                              color:
+                                                  AppDesignTokens.textPrimary,
                                             ),
                                           ),
                                         ),
@@ -682,7 +728,12 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
                               const SizedBox(height: AppDesignTokens.space16),
 
                               // Dynamic Unified CTA Button
-                              _buildPrimaryActionButton(view.loading, view.permission, view.tracking, view.locating),
+                              _buildPrimaryActionButton(
+                                view.loading,
+                                view.permission,
+                                view.tracking,
+                                view.locating,
+                              ),
                             ],
                           ),
                   ),
@@ -703,7 +754,8 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
   ) {
     // 1. Loading state, or GPS still being prepared (Start would otherwise
     // block for seconds after the tap): a lightweight disabled state instead.
-    final preparingGps = !loading &&
+    final preparingGps =
+        !loading &&
         !tracking &&
         locating &&
         (permission == LocationPermissionUi.granted ||
@@ -776,8 +828,7 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
 
     if (permission == LocationPermissionUi.denied ||
         permission == LocationPermissionUi.deniedForever) {
-      final isDeniedForever =
-          permission == LocationPermissionUi.deniedForever;
+      final isDeniedForever = permission == LocationPermissionUi.deniedForever;
       return SizedBox(
         width: double.infinity,
         height: AppDesignTokens.primaryCtaHeight,
@@ -846,8 +897,13 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
             child: OutlinedButton.icon(
               style: OutlinedButton.styleFrom(
                 foregroundColor: AppDesignTokens.error,
-                side: const BorderSide(color: AppDesignTokens.error, width: 1.5),
-                shape: RoundedRectangleBorder(borderRadius: AppDesignTokens.br16),
+                side: const BorderSide(
+                  color: AppDesignTokens.error,
+                  width: 1.5,
+                ),
+                shape: RoundedRectangleBorder(
+                  borderRadius: AppDesignTokens.br16,
+                ),
               ),
               icon: const Icon(Icons.stop_circle_outlined, size: 22),
               label: const Text(

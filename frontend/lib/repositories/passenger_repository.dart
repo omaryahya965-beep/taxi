@@ -25,5 +25,10 @@ abstract class PassengerRepository {
 
   Future<void> cancel(String requestId);
 
+  /// Liveness pulse for a WAITING request (~every 20-30s from the client).
+  /// Throws on 409 (already expired/cancelled/not found) -- the caller
+  /// should stop heartbeating and reconcile rather than retry.
+  Future<void> heartbeat(String requestId);
+
   Future<void> disposeWatch();
 }

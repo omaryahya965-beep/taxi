@@ -172,7 +172,11 @@ def wait_here(guest: GuestPassenger, *, service_id, direction, latitude, longitu
                     _expire_locked(existing, now)
                     existing = None
 
-                ttl = timedelta(minutes=service.request_ttl_min)
+                # Presence grace period, not Service.request_ttl_min: expiry is
+                # driven by heartbeats (see heartbeat() below), not by a flat
+                # TTL from this line's own config, so it is renewed by every
+                # heartbeat exactly like this initial value.
+                ttl = timedelta(minutes=settings.TRANSPORT["PASSENGER_STALE_TIMEOUT_MINUTES"])
                 if existing is not None:
                     existing.location = point
                     existing.expires_at = now + ttl
@@ -220,6 +224,43 @@ def cancel_request(guest: GuestPassenger, request_id) -> PassengerRequest:
             _publish(req, EventType.PASSENGER_REMOVED, reason="cancelled")
             return req
     # Raised after commit so the expiry transition above is persisted.
+    if outcome == "expired":
+        raise Errors.request_expired()
+    raise Errors.invalid_transition(req.status)
+
+
+def heartbeat(guest: GuestPassenger, request_id) -> PassengerRequest:
+    """Liveness pulse for an active WAITING presence, sent by the client every
+    ~20-30s while waiting (mirrors ``drivers.shift.update_location`` bumping
+    ``Driver.last_seen``). Extends ``expires_at`` by
+    ``PASSENGER_STALE_TIMEOUT_MINUTES`` without touching the confirmed pickup
+    point, direction, or any other field, and without publishing any realtime
+    event -- nothing observable to drivers changes.
+
+    This is the actual mechanism behind "a waiting passenger stays active
+    indefinitely as long as the app is alive": ``expire_due_requests`` (the
+    same scheduler job, unchanged) reclaims a presence whose ``expires_at``
+    has passed, which now only happens after the grace period has elapsed
+    with *no* heartbeat -- never merely because the passenger has been
+    waiting a long time while heartbeats keep arriving.
+    """
+    outcome = None
+    with transaction.atomic():
+        req = PassengerRequest.objects.select_for_update().filter(pk=request_id, passenger=guest).first()
+        if req is None:
+            raise Errors.request_not_found()
+        now = timezone.now()
+        if req.status in ACTIVE_STATUSES and req.expires_at <= now:
+            _expire_locked(req, now)
+            outcome = "expired"
+        elif req.status != RequestStatus.WAITING:
+            outcome = "invalid"
+        else:
+            req.expires_at = now + timedelta(minutes=settings.TRANSPORT["PASSENGER_STALE_TIMEOUT_MINUTES"])
+            req.save(update_fields=["expires_at", "updated_at"])
+            return req
+    # Raised after commit so the expiry transition above is persisted --
+    # see the identical pattern (and reason) in cancel_request above.
     if outcome == "expired":
         raise Errors.request_expired()
     raise Errors.invalid_transition(req.status)

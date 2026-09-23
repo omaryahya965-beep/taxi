@@ -73,18 +73,30 @@ class _PassengerDashboardScreenState
   /// Switch to another line. An active "أنا هون" is tied to this line's
   /// partition, so it must be cancelled first rather than silently moved or
   /// left stranded where its drivers can no longer be seen.
+  /// Switching lines: an active "أنا هون" (or an unconfirmed pickup
+  /// selection) on the line being left is cancelled immediately and
+  /// automatically -- see PassengerController._switchService, triggered by
+  /// clearing the selected service below -- rather than asking the passenger
+  /// to cancel first. A waiting passenger must never accidentally remain
+  /// visible on a line they just left.
   void _changeLine() {
-    final session = ref.read(passengerControllerProvider);
-    if (session.isWaiting || session.pickupSelection != null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('ألغِ "أنا هون" أولاً قبل تغيير خط السيرفس.'),
-        ),
-      );
-      return;
-    }
+    final wasWaiting = ref.read(passengerControllerProvider).isWaiting;
     ref.read(selectedServiceProvider.notifier).clear();
     context.go(AppRoutes.service);
+    if (wasWaiting && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('تم إلغاء طلب الانتظار على الخط السابق.')),
+      );
+    }
+  }
+
+  /// A single session must never appear as an active passenger while also
+  /// operating as a driver: cancel any waiting request and release every
+  /// passenger-side resource (GPS, heartbeat, realtime) immediately, with no
+  /// grace period, before ever navigating to the role screen.
+  Future<void> _switchToDriverRole() async {
+    await ref.read(passengerControllerProvider.notifier).leaveForOtherRole();
+    if (mounted) context.go(AppRoutes.role);
   }
 
   void _openDriver(MapMarkerData marker) {
@@ -96,7 +108,8 @@ class _PassengerDashboardScreenState
     }
     if (found == null) return;
     final origin = passenger.mapOrigin;
-    final distance = found.latitude == null || found.longitude == null || origin == null
+    final distance =
+        found.latitude == null || found.longitude == null || origin == null
         ? null
         : GeoUtils.formatDistance(
             GeoUtils.distanceMeters(
@@ -111,77 +124,110 @@ class _PassengerDashboardScreenState
       context: context,
       backgroundColor: Colors.transparent,
       builder: (context) {
-        return Center(
-          child: ConstrainedBox(
-            constraints:
-                const BoxConstraints(maxWidth: AppDesignTokens.maxCardWidth),
-            child: Container(
-              margin: const EdgeInsets.all(AppDesignTokens.space16),
-              padding: const EdgeInsets.all(AppDesignTokens.space20),
-              decoration: AppDesignTokens.cardDecoration(
-                borderRadius: AppDesignTokens.br24,
-                shadows: AppDesignTokens.floatingShadow,
+        // Tapping anywhere on the sheet (not just dragging it down) closes
+        // it: Center() otherwise fills the whole route, so only its actual
+        // card would ever receive a tap, and the dismiss barrier underneath
+        // never gets one at all.
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => Navigator.of(context).pop(),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(
+                maxWidth: AppDesignTokens.maxCardWidth,
               ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        found!.vehicleNumber,
-                        style: const TextStyle(
-                          fontSize: 22,
-                          fontWeight: FontWeight.w800,
-                          color: AppDesignTokens.textPrimary,
-                        ),
-                      ),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: AppDesignTokens.space12,
-                          vertical: AppDesignTokens.space4,
-                        ),
-                        decoration: BoxDecoration(
-                          color: AppDesignTokens.acknowledgedBg,
-                          borderRadius: AppDesignTokens.br12,
-                        ),
-                        child: Text(
-                          statusLabel(found.status),
+              child: Container(
+                margin: const EdgeInsets.all(AppDesignTokens.space16),
+                padding: const EdgeInsets.all(AppDesignTokens.space20),
+                decoration: AppDesignTokens.cardDecoration(
+                  borderRadius: AppDesignTokens.br24,
+                  shadows: AppDesignTokens.floatingShadow,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          found!.vehicleNumber,
                           style: const TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold,
-                            color: AppDesignTokens.acknowledged,
+                            fontSize: 22,
+                            fontWeight: FontWeight.w800,
+                            color: AppDesignTokens.textPrimary,
                           ),
                         ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: AppDesignTokens.space16),
-                  Row(
-                    children: [
-                      const Icon(Icons.airline_seat_recline_normal_rounded,
-                          size: 18, color: AppDesignTokens.textSecondary),
-                      const SizedBox(width: AppDesignTokens.space8),
-                      Text(
-                        'المقاعد الشاغرة: ${found.availableSeats}',
-                        style: const TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                          color: AppDesignTokens.textPrimary,
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: AppDesignTokens.space12,
+                            vertical: AppDesignTokens.space4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppDesignTokens.acknowledgedBg,
+                            borderRadius: AppDesignTokens.br12,
+                          ),
+                          child: Text(
+                            statusLabel(found.status),
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                              color: AppDesignTokens.acknowledged,
+                            ),
+                          ),
                         ),
+                      ],
+                    ),
+                    const SizedBox(height: AppDesignTokens.space16),
+                    Row(
+                      children: [
+                        const Icon(
+                          Icons.airline_seat_recline_normal_rounded,
+                          size: 18,
+                          color: AppDesignTokens.textSecondary,
+                        ),
+                        const SizedBox(width: AppDesignTokens.space8),
+                        Text(
+                          'المقاعد الشاغرة: ${found.availableSeats}',
+                          style: const TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                            color: AppDesignTokens.textPrimary,
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (distance != null) ...[
+                      const SizedBox(height: AppDesignTokens.space8),
+                      Row(
+                        children: [
+                          const Icon(
+                            Icons.near_me_outlined,
+                            size: 18,
+                            color: AppDesignTokens.textSecondary,
+                          ),
+                          const SizedBox(width: AppDesignTokens.space8),
+                          Text(
+                            'المسافة التقريبية: $distance',
+                            style: const TextStyle(
+                              fontSize: 14,
+                              color: AppDesignTokens.textSecondary,
+                            ),
+                          ),
+                        ],
                       ),
                     ],
-                  ),
-                  if (distance != null) ...[
                     const SizedBox(height: AppDesignTokens.space8),
                     Row(
                       children: [
-                        const Icon(Icons.near_me_outlined,
-                            size: 18, color: AppDesignTokens.textSecondary),
+                        const Icon(
+                          Icons.access_time_rounded,
+                          size: 18,
+                          color: AppDesignTokens.textSecondary,
+                        ),
                         const SizedBox(width: AppDesignTokens.space8),
                         Text(
-                          'المسافة التقريبية: $distance',
+                          'آخر ظهور: ${_fmt(found.lastSeen)}',
                           style: const TextStyle(
                             fontSize: 14,
                             color: AppDesignTokens.textSecondary,
@@ -189,31 +235,16 @@ class _PassengerDashboardScreenState
                         ),
                       ],
                     ),
-                  ],
-                  const SizedBox(height: AppDesignTokens.space8),
-                  Row(
-                    children: [
-                      const Icon(Icons.access_time_rounded,
-                          size: 18, color: AppDesignTokens.textSecondary),
-                      const SizedBox(width: AppDesignTokens.space8),
-                      Text(
-                        'آخر ظهور: ${_fmt(found.lastSeen)}',
-                        style: const TextStyle(
-                          fontSize: 14,
-                          color: AppDesignTokens.textSecondary,
-                        ),
+                    const SizedBox(height: AppDesignTokens.space16),
+                    const Text(
+                      'موقع السيرفس يُحدّث تلقائيًا ومباشرة أثناء السير.',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: AppDesignTokens.textMuted,
                       ),
-                    ],
-                  ),
-                  const SizedBox(height: AppDesignTokens.space16),
-                  const Text(
-                    'موقع السيرفس يُحدّث تلقائيًا ومباشرة أثناء السير.',
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: AppDesignTokens.textMuted,
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
@@ -247,7 +278,9 @@ class _PassengerDashboardScreenState
     // Step 1 of "أنا هون": open pickup selection on the map instead of
     // registering immediately -- see _onConfirmPickup for step 2.
     try {
-      await ref.read(passengerControllerProvider.notifier).beginPickupSelection();
+      await ref
+          .read(passengerControllerProvider.notifier)
+          .beginPickupSelection();
       if (!mounted) return;
       final sel = ref.read(passengerControllerProvider).pickupSelection;
       if (sel != null) {
@@ -298,24 +331,29 @@ class _PassengerDashboardScreenState
   Widget build(BuildContext context) {
     // Only what the header and bottom card show: GPS ticks and driver movement
     // do not rebuild them unless a visible value changes.
-    final view = ref.watch(passengerControllerProvider.select((s) {
-      final nearby = s.nearbyDrivers;
-      return (
-        direction: s.direction,
-        isWaiting: s.isWaiting,
-        loading: s.loading,
-        busy: s.busy,
-        waitingSince: s.myRequest?.createdAt,
-        driverComing: s.isWaiting && s.myRequest?.approachingDriverId != null,
-        nearbyCount: nearby.length,
-        totalSeats: nearby.fold<int>(0, (p, d) => p + d.availableSeats),
-        locating: !s.isWaiting && s.userLocation == null && s.permission == LocationPermissionUi.granted,
-        pickupActive: s.pickupSelection != null,
-        pickupGpsAvailable: s.pickupSelection?.gpsAvailable ?? true,
-        pickupOutOfRange: s.pickupSelection?.outOfRange ?? false,
-        pickupBusy: s.pickupSelection?.busy ?? false,
-      );
-    }));
+    final view = ref.watch(
+      passengerControllerProvider.select((s) {
+        final nearby = s.nearbyDrivers;
+        return (
+          direction: s.direction,
+          isWaiting: s.isWaiting,
+          loading: s.loading,
+          busy: s.busy,
+          waitingSince: s.myRequest?.createdAt,
+          driverComing: s.isWaiting && s.myRequest?.approachingDriverId != null,
+          nearbyCount: nearby.length,
+          totalSeats: nearby.fold<int>(0, (p, d) => p + d.availableSeats),
+          locating:
+              !s.isWaiting &&
+              s.userLocation == null &&
+              s.permission == LocationPermissionUi.granted,
+          pickupActive: s.pickupSelection != null,
+          pickupGpsAvailable: s.pickupSelection?.gpsAvailable ?? true,
+          pickupOutOfRange: s.pickupSelection?.outOfRange ?? false,
+          pickupBusy: s.pickupSelection?.busy ?? false,
+        );
+      }),
+    );
     final service = ref.watch(selectedServiceProvider);
     final hasNearby = view.nearbyCount > 0;
 
@@ -334,7 +372,9 @@ class _PassengerDashboardScreenState
                 return ServiceMapView(
                   markers: markers,
                   routeConfig: routeConfig,
-                  userLocation: origin == null ? null : MapLatLng(origin.latitude, origin.longitude),
+                  userLocation: origin == null
+                      ? null
+                      : MapLatLng(origin.latitude, origin.longitude),
                   onMarkerTap: _openDriver,
                   onCreated: (c) => setState(() => _map = c),
                   // Pickup selection only: tap-to-place and drag-to-adjust the
@@ -342,14 +382,20 @@ class _PassengerDashboardScreenState
                   // validated setter, never a raw write to the request.
                   onMapTap: pickingUp
                       ? (point) => ref
-                          .read(passengerControllerProvider.notifier)
-                          .updatePickupSelection(LatLngPoint(point.latitude, point.longitude))
+                            .read(passengerControllerProvider.notifier)
+                            .updatePickupSelection(
+                              LatLngPoint(point.latitude, point.longitude),
+                            )
                       : null,
-                  draggableMarkerId: pickingUp ? kPickupSelectionMarkerId : null,
+                  draggableMarkerId: pickingUp
+                      ? kPickupSelectionMarkerId
+                      : null,
                   onMarkerDrag: pickingUp
                       ? (point) => ref
-                          .read(passengerControllerProvider.notifier)
-                          .updatePickupSelection(LatLngPoint(point.latitude, point.longitude))
+                            .read(passengerControllerProvider.notifier)
+                            .updatePickupSelection(
+                              LatLngPoint(point.latitude, point.longitude),
+                            )
                       : null,
                 );
               },
@@ -363,8 +409,9 @@ class _PassengerDashboardScreenState
             right: AppDesignTokens.space16,
             child: Center(
               child: ConstrainedBox(
-                constraints:
-                    const BoxConstraints(maxWidth: AppDesignTokens.maxCardWidth),
+                constraints: const BoxConstraints(
+                  maxWidth: AppDesignTokens.maxCardWidth,
+                ),
                 child: Material(
                   color: Colors.transparent,
                   child: Container(
@@ -428,11 +475,14 @@ class _PassengerDashboardScreenState
                             onTap: view.pickupActive
                                 ? null
                                 : () {
-                                    final next = view.direction == Direction.aToB
+                                    final next =
+                                        view.direction == Direction.aToB
                                         ? Direction.bToA
                                         : Direction.aToB;
                                     ref
-                                        .read(passengerControllerProvider.notifier)
+                                        .read(
+                                          passengerControllerProvider.notifier,
+                                        )
                                         .setDirection(next);
                                   },
                             borderRadius: AppDesignTokens.br12,
@@ -458,9 +508,11 @@ class _PassengerDashboardScreenState
                                         ),
                                       ),
                                       const SizedBox(width: 4),
-                                      const Icon(Icons.swap_horiz_rounded,
-                                          size: 16,
-                                          color: AppDesignTokens.primaryTealDark),
+                                      const Icon(
+                                        Icons.swap_horiz_rounded,
+                                        size: 16,
+                                        color: AppDesignTokens.primaryTealDark,
+                                      ),
                                     ],
                                   ),
                                   Text(
@@ -481,8 +533,11 @@ class _PassengerDashboardScreenState
                         IconButton(
                           tooltip: 'تغيير خط السيرفس',
                           visualDensity: VisualDensity.compact,
-                          icon: const Icon(Icons.alt_route_rounded,
-                              color: AppDesignTokens.textSecondary, size: 20),
+                          icon: const Icon(
+                            Icons.alt_route_rounded,
+                            color: AppDesignTokens.textSecondary,
+                            size: 20,
+                          ),
                           onPressed: _changeLine,
                         ),
 
@@ -490,9 +545,12 @@ class _PassengerDashboardScreenState
                         IconButton(
                           tooltip: 'التبديل إلى سائق',
                           visualDensity: VisualDensity.compact,
-                          icon: const Icon(Icons.person_outline_rounded,
-                              color: AppDesignTokens.textSecondary, size: 20),
-                          onPressed: () => context.go(AppRoutes.role),
+                          icon: const Icon(
+                            Icons.person_outline_rounded,
+                            color: AppDesignTokens.textSecondary,
+                            size: 20,
+                          ),
+                          onPressed: _switchToDriverRole,
                         ),
                       ],
                     ),
@@ -530,12 +588,13 @@ class _PassengerDashboardScreenState
           Positioned(
             left: AppDesignTokens.space16,
             right: AppDesignTokens.space16,
-            bottom: MediaQuery.of(context).padding.bottom +
-                AppDesignTokens.space16,
+            bottom:
+                MediaQuery.of(context).padding.bottom + AppDesignTokens.space16,
             child: Center(
               child: ConstrainedBox(
-                constraints:
-                    const BoxConstraints(maxWidth: AppDesignTokens.maxCardWidth),
+                constraints: const BoxConstraints(
+                  maxWidth: AppDesignTokens.maxCardWidth,
+                ),
                 child: Material(
                   type: MaterialType.card,
                   elevation: 6,
@@ -553,7 +612,8 @@ class _PassengerDashboardScreenState
                             gpsAvailable: view.pickupGpsAvailable,
                             outOfRange: view.pickupOutOfRange,
                             busy: view.pickupBusy || view.busy,
-                            onUseCurrentLocation: _onUseCurrentLocationForPickup,
+                            onUseCurrentLocation:
+                                _onUseCurrentLocationForPickup,
                             onConfirm: _onConfirmPickup,
                             onCancel: () => ref
                                 .read(passengerControllerProvider.notifier)
@@ -597,7 +657,9 @@ class _PassengerDashboardScreenState
                     width: 10,
                     height: 10,
                     decoration: BoxDecoration(
-                      color: driverComing ? AppDesignTokens.acknowledged : AppDesignTokens.waiting,
+                      color: driverComing
+                          ? AppDesignTokens.acknowledged
+                          : AppDesignTokens.waiting,
                       shape: BoxShape.circle,
                     ),
                   ),
@@ -625,9 +687,7 @@ class _PassengerDashboardScreenState
                         ),
                 ],
               ),
-              WaitingTimerText(
-                since: waitingSince ?? DateTime.now(),
-              ),
+              WaitingTimerText(since: waitingSince ?? DateTime.now()),
             ],
           ),
           const SizedBox(height: AppDesignTokens.space16),
@@ -637,7 +697,10 @@ class _PassengerDashboardScreenState
             child: OutlinedButton.icon(
               style: OutlinedButton.styleFrom(
                 foregroundColor: AppDesignTokens.error,
-                side: const BorderSide(color: AppDesignTokens.error, width: 1.5),
+                side: const BorderSide(
+                  color: AppDesignTokens.error,
+                  width: 1.5,
+                ),
                 shape: RoundedRectangleBorder(
                   borderRadius: AppDesignTokens.br16,
                 ),
@@ -697,7 +760,9 @@ class _PassengerDashboardScreenState
                     // Never claims a location before a real GPS fix exists --
                     // see passengerMarkersProvider and docs/MAPS_AND_GEO.md
                     // "Mobile startup".
-                    locating ? 'جاري تحديد موقعك...' : 'اضغط أدناه لمشاركة موقعك مع السائقين',
+                    locating
+                        ? 'جاري تحديد موقعك...'
+                        : 'اضغط أدناه لمشاركة موقعك مع السائقين',
                     key: locating ? const ValueKey('locating-indicator') : null,
                     style: const TextStyle(
                       fontSize: 12,
@@ -717,23 +782,21 @@ class _PassengerDashboardScreenState
               backgroundColor: AppDesignTokens.primaryAccent,
               foregroundColor: Colors.white,
               elevation: 2,
-              shape: RoundedRectangleBorder(
-                borderRadius: AppDesignTokens.br16,
-              ),
+              shape: RoundedRectangleBorder(borderRadius: AppDesignTokens.br16),
             ),
             icon: busy
                 ? const SizedBox(
                     width: 22,
                     height: 22,
-                    child: CircularProgressIndicator(strokeWidth: 2.5, color: Colors.white),
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2.5,
+                      color: Colors.white,
+                    ),
                   )
                 : const Icon(Icons.hail_rounded, size: 24),
             label: const Text(
               'أنا هون (بستنى سيرفس)',
-              style: TextStyle(
-                fontSize: 17,
-                fontWeight: FontWeight.w800,
-              ),
+              style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
             ),
             onPressed: busy ? null : _onWaitPressed,
           ),

@@ -165,6 +165,8 @@ REST_FRAMEWORK = {
         "wait_here": env("THROTTLE_WAIT_HERE", default="12/min"),
         "passenger_cancel": env("THROTTLE_PASSENGER_CANCEL", default="20/min"),
         "driver_location": env("THROTTLE_DRIVER_LOCATION", default="40/min"),
+        # ~1 every 20-30s per waiting passenger; generous headroom over that.
+        "heartbeat": env("THROTTLE_HEARTBEAT", default="10/min"),
     },
     "UNAUTHENTICATED_USER": "django.contrib.auth.models.AnonymousUser",
 }
@@ -209,6 +211,16 @@ TRANSPORT = {
     "DRIVER_STALE_OFFLINE_MINUTES": env.int("DRIVER_STALE_OFFLINE_MINUTES", default=10),
     # Minimum spacing between persisted driver location history rows.
     "DRIVER_HISTORY_INTERVAL_SECONDS": env.int("DRIVER_HISTORY_INTERVAL_SECONDS", default=120),
+    # Passenger presence grace period, mirroring DRIVER_STALE_OFFLINE_MINUTES:
+    # a WAITING request's expires_at is pushed forward by this much on every
+    # wait_here call and every heartbeat (~every 20-30s from the client while
+    # waiting -- see passengers.lifecycle.heartbeat). expire_due_requests
+    # already reclaims anything whose expires_at has passed, so this is
+    # measured from the last HEARTBEAT, never from when "أنا هون" was first
+    # pressed: a passenger waiting 40 minutes with heartbeats arriving stays
+    # WAITING; one silent for this long, however long they had already
+    # waited, expires.
+    "PASSENGER_STALE_TIMEOUT_MINUTES": env.int("PASSENGER_STALE_TIMEOUT_MINUTES", default=5),
     "PASSENGER_REQUEST_RETENTION_HOURS": env.int("PASSENGER_REQUEST_RETENTION_HOURS", default=24),
     "DRIVER_LOCATION_RETENTION_DAYS": env.int("DRIVER_LOCATION_RETENTION_DAYS", default=7),
     "GUEST_SESSION_RETENTION_DAYS": env.int("GUEST_SESSION_RETENTION_DAYS", default=30),

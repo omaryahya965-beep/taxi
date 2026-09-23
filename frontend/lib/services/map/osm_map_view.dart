@@ -195,7 +195,8 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
 
   double get _minZoom => widget.routeConfig?.minZoom ?? MapCamera.minZoom;
   double get _maxZoom => widget.routeConfig?.maxZoom ?? MapCamera.maxZoom;
-  double get _defaultZoom => widget.routeConfig?.defaultZoom ?? MapCamera.localZoom;
+  double get _defaultZoom =>
+      widget.routeConfig?.defaultZoom ?? MapCamera.localZoom;
 
   /// Keeps the camera center from wandering far outside the service-area
   /// bounds (the same padded bounds used to frame the initial view), so
@@ -206,7 +207,10 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
     final b = widget.routeConfig?.bounds;
     if (b == null) return const fm.CameraConstraint.unconstrained();
     return fm.CameraConstraint.containCenter(
-      bounds: fm.LatLngBounds(LatLng(b.swLat, b.swLng), LatLng(b.neLat, b.neLng)),
+      bounds: fm.LatLngBounds(
+        LatLng(b.swLat, b.swLng),
+        LatLng(b.neLat, b.neLng),
+      ),
     );
   }
 
@@ -215,7 +219,10 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
     final b = route?.bounds;
     if (b == null) return null;
     return fm.CameraFit.bounds(
-      bounds: fm.LatLngBounds(LatLng(b.swLat, b.swLng), LatLng(b.neLat, b.neLng)),
+      bounds: fm.LatLngBounds(
+        LatLng(b.swLat, b.swLng),
+        LatLng(b.neLat, b.neLng),
+      ),
       padding: EdgeInsets.all(route!.mapPaddingPixels),
       maxZoom: _maxZoom,
     );
@@ -233,7 +240,9 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
     // Temporary startup timing diagnostics -- debug-only (devLog), safe to
     // leave in: they're one-shot per screen open, not per-frame. See
     // docs/MAPS_AND_GEO.md "Mobile startup".
-    devLog('[MAP-STARTUP] OsmLiveMapView.initState at ${DateTime.now().toIso8601String()}');
+    devLog(
+      '[MAP-STARTUP] OsmLiveMapView.initState at ${DateTime.now().toIso8601String()}',
+    );
   }
 
   @override
@@ -244,7 +253,8 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
     final route = widget.routeConfig;
     if (_mapReady &&
         route?.bounds != null &&
-        (oldWidget.routeConfig?.bounds == null || oldWidget.routeConfig!.version != route!.version)) {
+        (oldWidget.routeConfig?.bounds == null ||
+            oldWidget.routeConfig!.version != route!.version)) {
       _fitRoute(route!);
     }
   }
@@ -291,7 +301,8 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
   }
 
   @override
-  Future<void> recenter(MapLatLng target, {double zoom = 16}) => moveTo(target, zoom: zoom);
+  Future<void> recenter(MapLatLng target, {double zoom = 16}) =>
+      moveTo(target, zoom: zoom);
 
   @override
   Future<void> fitBounds(
@@ -321,13 +332,18 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
   }
 
   @override
-  Future<void> fitPoints(List<MapLatLng> points, {double padding = 64.0}) async {
+  Future<void> fitPoints(
+    List<MapLatLng> points, {
+    double padding = 64.0,
+  }) async {
     if (points.isEmpty) return;
     if (points.length == 1) return moveTo(points.first, zoom: _currentZoom);
     try {
       _map.fitCamera(
         fm.CameraFit.coordinates(
-          coordinates: [for (final p in points) LatLng(p.latitude, p.longitude)],
+          coordinates: [
+            for (final p in points) LatLng(p.latitude, p.longitude),
+          ],
           padding: EdgeInsets.all(padding),
           maxZoom: _maxZoom,
           minZoom: _minZoom,
@@ -401,13 +417,17 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
       for (final shape in route?.serviceAreaShapes ?? const [])
         if (shape.length >= 3)
           fm.Polygon(
-            points: _forDisplay([for (final p in shape) LatLng(p.latitude, p.longitude)]),
+            points: _forDisplay([
+              for (final p in shape) LatLng(p.latitude, p.longitude),
+            ]),
             color: _serviceAreaFill,
             borderColor: _serviceAreaBorder,
             borderStrokeWidth: 1.4,
           ),
     ];
-    _areaPolygonLayer = areaPolygons.isEmpty ? null : fm.PolygonLayer(polygons: areaPolygons);
+    _areaPolygonLayer = areaPolygons.isEmpty
+        ? null
+        : fm.PolygonLayer(polygons: areaPolygons);
 
     // Everything outside the service area reads as inactive territory: one
     // huge outer ring (comfortably covering the world at any pan/zoom) with
@@ -416,13 +436,18 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
     // never cropped or re-rendered, just left showing through.
     final holes = <List<LatLng>>[
       for (final shape in route?.serviceAreaShapes ?? const [])
-        if (shape.length >= 3) _forDisplay([for (final p in shape) LatLng(p.latitude, p.longitude)]),
+        if (shape.length >= 3)
+          _forDisplay([for (final p in shape) LatLng(p.latitude, p.longitude)]),
     ];
     _outsideMaskLayer = holes.isEmpty
         ? null
         : fm.PolygonLayer(
             polygons: [
-              fm.Polygon(points: _maskRing(route, holes), holePointsList: holes, color: _outsideAreaMaskColor),
+              fm.Polygon(
+                points: _maskRing(route, holes),
+                holePointsList: holes,
+                color: _outsideAreaMaskColor,
+              ),
             ],
           );
 
@@ -432,7 +457,9 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
         : fm.PolylineLayer(
             polylines: [
               fm.Polyline(
-                points: _forDisplay([for (final p in routePoints) LatLng(p.latitude, p.longitude)], maxPoints: 200),
+                points: _forDisplay([
+                  for (final p in routePoints) LatLng(p.latitude, p.longitude),
+                ], maxPoints: 200),
                 strokeWidth: 5.0,
                 color: _serviceRouteColor,
                 borderStrokeWidth: 1.5,
@@ -458,10 +485,23 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
                     decoration: BoxDecoration(
                       color: Colors.white,
                       shape: BoxShape.circle,
-                      border: Border.all(color: const Color(0xFF0F766E), width: 2),
-                      boxShadow: const [BoxShadow(color: Color(0x33000000), blurRadius: 4, offset: Offset(0, 1))],
+                      border: Border.all(
+                        color: const Color(0xFF0F766E),
+                        width: 2,
+                      ),
+                      boxShadow: const [
+                        BoxShadow(
+                          color: Color(0x33000000),
+                          blurRadius: 4,
+                          offset: Offset(0, 1),
+                        ),
+                      ],
                     ),
-                    child: const Icon(Icons.storefront_rounded, size: 14, color: Color(0xFF0F766E)),
+                    child: const Icon(
+                      Icons.storefront_rounded,
+                      size: 14,
+                      color: Color(0xFF0F766E),
+                    ),
                   ),
                 ),
               ),
@@ -478,7 +518,10 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
     _markerZoomStep = step;
     final seenIds = <String>{};
     final built = [
-      for (final item in MarkerClusterer.cluster(markers: widget.markers, zoom: _currentZoom))
+      for (final item in MarkerClusterer.cluster(
+        markers: widget.markers,
+        zoom: _currentZoom,
+      ))
         switch (item) {
           SingleMarkerItem(:final marker) => _singleMarker(marker, seenIds),
           ClusterMarkerItem(:final cluster) => _clusterMarker(cluster),
@@ -493,13 +536,16 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
 
   fm.Marker _singleMarker(MapMarkerData marker, Set<String> seenIds) {
     seenIds.add(marker.id);
-    final isDraggable = widget.onMarkerDrag != null && marker.id == widget.draggableMarkerId;
+    final isDraggable =
+        widget.onMarkerDrag != null && marker.id == widget.draggableMarkerId;
     // The draggable marker's position changes on (almost) every frame of a
     // drag, so it naturally misses the cache below (position is part of
     // MapMarkerData equality) and gets a fresh gesture handler each time --
     // no separate cache bypass needed.
     final cachedWidget = _markerWidgetCache[marker.id];
-    if (!isDraggable && cachedWidget != null && _markerDataCache[marker.id] == marker) {
+    if (!isDraggable &&
+        cachedWidget != null &&
+        _markerDataCache[marker.id] == marker) {
       return cachedWidget;
     }
     final size = marker.kind == MapMarkerKind.user
@@ -520,7 +566,9 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
             behavior: HitTestBehavior.opaque,
             onLongPressMoveUpdate: (details) {
               final ll = _globalToLatLng(details.globalPosition);
-              if (ll != null) widget.onMarkerDrag!(MapLatLng(ll.latitude, ll.longitude));
+              if (ll != null) {
+                widget.onMarkerDrag!(MapLatLng(ll.latitude, ll.longitude));
+              }
             },
             child: icon,
           )
@@ -549,24 +597,38 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
       height: 46.0,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onTap: () => moveTo(cluster.position, zoom: (_currentZoom + 2.5).clamp(_minZoom, _maxZoom)),
+        onTap: () => moveTo(
+          cluster.position,
+          zoom: (_currentZoom + 2.5).clamp(_minZoom, _maxZoom),
+        ),
         child: Container(
           decoration: BoxDecoration(
             gradient: const LinearGradient(
-              colors: [AppDesignTokens.primaryTealDark, AppDesignTokens.primaryTeal],
+              colors: [
+                AppDesignTokens.primaryTealDark,
+                AppDesignTokens.primaryTeal,
+              ],
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
             ),
             shape: BoxShape.circle,
             boxShadow: const [
-              BoxShadow(color: Color(0x400F766E), blurRadius: 8, offset: Offset(0, 3)),
+              BoxShadow(
+                color: Color(0x400F766E),
+                blurRadius: 8,
+                offset: Offset(0, 3),
+              ),
             ],
             border: Border.all(color: Colors.white, width: 2.5),
           ),
           child: Center(
             child: Text(
               '${cluster.count}',
-              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 15),
+              style: const TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.bold,
+                fontSize: 15,
+              ),
             ),
           ),
         ),
@@ -601,13 +663,19 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
                 onPositionChanged: _onPositionChanged,
                 onTap: widget.onMapTap == null
                     ? null
-                    : (_, point) => widget.onMapTap!(MapLatLng(point.latitude, point.longitude)),
+                    : (_, point) => widget.onMapTap!(
+                        MapLatLng(point.latitude, point.longitude),
+                      ),
                 onMapReady: () {
-                  devLog('[MAP-STARTUP] onMapReady (map interactive, first tiles requested) at ${DateTime.now().toIso8601String()}');
+                  devLog(
+                    '[MAP-STARTUP] onMapReady (map interactive, first tiles requested) at ${DateTime.now().toIso8601String()}',
+                  );
                   _mapReady = true;
                   widget.onCreated?.call(this);
                   final route = widget.routeConfig;
-                  if (!_framedAtCreation && route?.bounds != null) _fitRoute(route!);
+                  if (!_framedAtCreation && route?.bounds != null) {
+                    _fitRoute(route!);
+                  }
                 },
               ),
               children: [
@@ -664,10 +732,17 @@ class MapMarkerIcon extends StatelessWidget {
           bottom: -6,
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-            decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(8)),
+            decoration: BoxDecoration(
+              color: color,
+              borderRadius: BorderRadius.circular(8),
+            ),
             child: Text(
               text,
-              style: const TextStyle(fontSize: 9, fontWeight: FontWeight.w800, color: Colors.white),
+              style: const TextStyle(
+                fontSize: 9,
+                fontWeight: FontWeight.w800,
+                color: Colors.white,
+              ),
             ),
           ),
         ),
@@ -679,23 +754,16 @@ class MapMarkerIcon extends StatelessWidget {
     switch (marker.kind) {
       case MapMarkerKind.user:
       case MapMarkerKind.driverSelf:
+      // Fixed blue bus for every driver, regardless of seat status -- the
+      // colour is not a status indicator (seat count is still shown via the
+      // white pill badge on the marker itself).
+      case MapMarkerKind.driver:
         return const Color(0xFF2563EB);
       case MapMarkerKind.passengerWaiting:
       case MapMarkerKind.passenger:
         return AppDesignTokens.waiting;
       case MapMarkerKind.pickupSelection:
         return AppDesignTokens.waiting;
-      case MapMarkerKind.driver:
-        switch (marker.status) {
-          case 'available':
-            return AppDesignTokens.primaryTeal;
-          case 'almost_full':
-            return AppDesignTokens.waiting;
-          case 'full':
-            return AppDesignTokens.error;
-          default:
-            return AppDesignTokens.offline;
-        }
     }
   }
 
@@ -712,16 +780,22 @@ class MapMarkerIcon extends StatelessWidget {
           color: color,
           shape: BoxShape.circle,
           border: Border.all(color: Colors.white, width: 3),
-          boxShadow: const [BoxShadow(color: Color(0x662563EB), blurRadius: 10, spreadRadius: 2)],
+          boxShadow: const [
+            BoxShadow(
+              color: Color(0x662563EB),
+              blurRadius: 10,
+              spreadRadius: 2,
+            ),
+          ],
         ),
-        child: Center(
-          child: heading == null
-              ? const Icon(Icons.directions_bus_rounded, size: 20, color: Colors.white)
-              : Transform.rotate(
-                  key: const ValueKey('heading-arrow'),
-                  angle: heading * math.pi / 180,
-                  child: const Icon(Icons.navigation_rounded, size: 22, color: Colors.white),
-                ),
+        // Always the bus icon -- it must never swap to a direction arrow once
+        // the driver starts moving and a heading becomes available.
+        child: const Center(
+          child: Icon(
+            Icons.directions_bus_rounded,
+            size: 20,
+            color: Colors.white,
+          ),
         ),
       );
     }
@@ -734,9 +808,17 @@ class MapMarkerIcon extends StatelessWidget {
           color: color,
           shape: BoxShape.circle,
           border: Border.all(color: Colors.white, width: 3),
-          boxShadow: const [BoxShadow(color: Color(0x662563EB), blurRadius: 10, spreadRadius: 2)],
+          boxShadow: const [
+            BoxShadow(
+              color: Color(0x662563EB),
+              blurRadius: 10,
+              spreadRadius: 2,
+            ),
+          ],
         ),
-        child: const Center(child: Icon(Icons.my_location_rounded, size: 14, color: Colors.white)),
+        child: const Center(
+          child: Icon(Icons.my_location_rounded, size: 14, color: Colors.white),
+        ),
       );
     }
 
@@ -764,15 +846,27 @@ class MapMarkerIcon extends StatelessWidget {
               color: color,
               shape: BoxShape.circle,
               border: Border.all(color: Colors.white, width: 3),
-              boxShadow: [BoxShadow(color: color.withValues(alpha: 0.35), blurRadius: 10, spreadRadius: 1)],
+              boxShadow: [
+                BoxShadow(
+                  color: color.withValues(alpha: 0.35),
+                  blurRadius: 10,
+                  spreadRadius: 1,
+                ),
+              ],
             ),
-            child: const Icon(Icons.hail_rounded, size: 24, color: Colors.white),
+            child: const Icon(
+              Icons.hail_rounded,
+              size: 24,
+              color: Colors.white,
+            ),
           ),
         ],
       );
     }
 
-    final icon = marker.kind == MapMarkerKind.driver ? Icons.directions_bus_rounded : Icons.hail_rounded;
+    final icon = marker.kind == MapMarkerKind.driver
+        ? Icons.directions_bus_rounded
+        : Icons.hail_rounded;
 
     final circle = Container(
       width: 44,
@@ -781,7 +875,13 @@ class MapMarkerIcon extends StatelessWidget {
         color: color,
         shape: BoxShape.circle,
         border: Border.all(color: Colors.white, width: 2.5),
-        boxShadow: const [BoxShadow(color: Color(0x33000000), blurRadius: 6, offset: Offset(0, 3))],
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x33000000),
+            blurRadius: 6,
+            offset: Offset(0, 3),
+          ),
+        ],
       ),
       child: Icon(icon, size: 22, color: Colors.white),
     );
@@ -792,7 +892,9 @@ class MapMarkerIcon extends StatelessWidget {
       return _withBadge(circle, badge);
     }
     final seats = marker.subtitle;
-    final driverCircle = badge == MarkerBadge.coming ? _withBadge(circle, badge!) : circle;
+    final driverCircle = badge == MarkerBadge.coming
+        ? _withBadge(circle, badge!)
+        : circle;
     return Stack(
       alignment: Alignment.center,
       clipBehavior: Clip.none,
@@ -808,7 +910,11 @@ class MapMarkerIcon extends StatelessWidget {
               height: 58,
               child: Align(
                 alignment: Alignment.topCenter,
-                child: Icon(Icons.arrow_drop_up_rounded, size: 20, color: Color(0xFF1E293B)),
+                child: Icon(
+                  Icons.arrow_drop_up_rounded,
+                  size: 20,
+                  color: Color(0xFF1E293B),
+                ),
               ),
             ),
           ),
@@ -822,11 +928,21 @@ class MapMarkerIcon extends StatelessWidget {
                 color: Colors.white,
                 borderRadius: BorderRadius.circular(10),
                 border: Border.all(color: color, width: 1.5),
-                boxShadow: const [BoxShadow(color: Colors.black26, blurRadius: 3, offset: Offset(0, 1))],
+                boxShadow: const [
+                  BoxShadow(
+                    color: Colors.black26,
+                    blurRadius: 3,
+                    offset: Offset(0, 1),
+                  ),
+                ],
               ),
               child: Text(
                 seats,
-                style: TextStyle(fontSize: 10, fontWeight: FontWeight.w900, color: color),
+                style: TextStyle(
+                  fontSize: 10,
+                  fontWeight: FontWeight.w900,
+                  color: color,
+                ),
               ),
             ),
           ),

@@ -125,6 +125,38 @@ signed-in role; it closes 20 s after its last subscription is removed. No
 polling anywhere — the only timers are local (expiry pruning, driver
 staleness pruning, WS ping every 25 s, GPS heartbeat check every 15 s).
 
+## Passenger presence heartbeat (5-minute grace period)
+
+A WAITING request's `expires_at` is no longer a flat TTL set once at "أنا
+هون" -- it is pushed forward by `settings.TRANSPORT["PASSENGER_STALE_TIMEOUT_
+MINUTES"]` (5 by default) on every `wait_here` call **and** on every
+heartbeat (`passengers.lifecycle.heartbeat`, `POST /api/v1/passenger/
+request/<id>/heartbeat/`), which the passenger app sends every ~20-30 s
+(`PassengerController._ensureHeartbeat`, `MapConstants.
+passengerHeartbeatIntervalSeconds`) for as long as it is WAITING. This is the
+same pattern driver liveness already used (`Driver.last_seen`, updated on
+every location write, swept by `mark_stale_drivers_offline`): `expire_due_
+requests` (the existing scheduler job, unchanged) still just reclaims rows
+whose `expires_at` has passed -- what changed is that this now only happens
+after a full grace period with **no heartbeat at all**, never merely because
+the passenger has been waiting a long time while heartbeats keep arriving. A
+heartbeat carries no location and is never broadcast over the realtime
+channel (nothing observable to drivers changes); a 409 means the grace
+period already elapsed server-side, and the client stops heartbeating and
+reconciles via `CurrentRequestView` rather than retrying. See
+`backend/tests/test_passenger_heartbeat.py`.
+
+The passenger's own GPS watch is unrelated to this and is explicitly a
+"meet me here", not continuous-tracking, feature: it stops the instant
+"أنا هون" is confirmed (`PassengerController._stopGps`) and never restarts
+for that presence, is never left running after a route switch or a
+passenger→driver role switch (`_switchService`, `leaveForOtherRole`, both
+of which also cancel any active request immediately -- no grace period), and
+a restored-on-refresh active request resumes its heartbeat and stops any GPS
+watch a concurrent permission check might have started. See
+`docs/MAPS_AND_GEO.md` "Passenger pickup-location selection" and
+`frontend/test/passenger_presence_lifecycle_test.dart`.
+
 ## Latency: explicit actions publish immediately, never on a timer
 
 "أنا هون" / "إلغاء" / "ابدأ السيرفس" / "إنهاء السيرفس" and location updates

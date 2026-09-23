@@ -83,3 +83,18 @@ class CancelRequestView(APIView):
     def post(self, request, pk):
         req = lifecycle.cancel_request(request.auth, pk)
         return Response(OwnerRequestSerializer(req).data)
+
+
+class HeartbeatView(APIView):
+    """Liveness pulse the app sends every ~20-30s while WAITING (see
+    passengers.lifecycle.heartbeat). A 409 ``request_expired`` here means the
+    grace period already elapsed server-side -- the client should stop
+    heartbeating and reconcile via CurrentRequestView rather than retry."""
+
+    permission_classes = [IsGuestPassenger]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "heartbeat"
+
+    def post(self, request, pk):
+        req = lifecycle.heartbeat(request.auth, pk)
+        return Response(OwnerRequestSerializer(req).data)

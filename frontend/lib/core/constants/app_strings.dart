@@ -154,6 +154,10 @@ class MapConstants {
   static const locationIntervalSeconds = 5;
   static const locationDistanceFilterMeters = 10.0;
   static const passengerMapDistanceFilterMeters = 5.0;
+  /// Passenger presence liveness pulse while WAITING; must stay comfortably
+  /// under the backend's PASSENGER_STALE_TIMEOUT_MINUTES (5 min) grace
+  /// period so a couple of missed ticks never expires an active passenger.
+  static const passengerHeartbeatIntervalSeconds = 25;
   static const nearbyDriverRadiusMeters = 3000.0;
   static const nearbyPassengerRadiusMeters = 3000.0;
 }

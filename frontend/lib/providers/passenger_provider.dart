@@ -177,10 +177,25 @@ class PassengerSession {
   }
 }
 
+/// Overridable only for tests, so the WAITING heartbeat can be exercised on a
+/// short real interval instead of waiting out the real
+/// [MapConstants.passengerHeartbeatIntervalSeconds] (or fighting a fake-time
+/// zone against streams/timers several layers deep in [DeviceLocationSession]).
+/// Production code never overrides this.
+final passengerHeartbeatIntervalProvider = Provider<Duration>(
+  (ref) => const Duration(seconds: MapConstants.passengerHeartbeatIntervalSeconds),
+);
+
 class PassengerController extends Notifier<PassengerSession> {
   StreamSubscription<List<Driver>>? _driverSub;
   StreamSubscription<List<PassengerRequest>>? _waitSub;
   StreamSubscription<LatLngPoint>? _gpsSub;
+
+  /// Liveness pulse while WAITING -- see [MapConstants.passengerHeartbeatIntervalSeconds]
+  /// and PASSENGER_STALE_TIMEOUT_MINUTES server-side. Never runs unless
+  /// [PassengerSession.isWaiting]; stopped the instant that stops being true,
+  /// for any reason (confirm→cancel, expiry, route/role switch, disposal).
+  Timer? _heartbeat;
 
   /// The physical fix is DEVICE state owned by [DeviceLocationSession]: a
   /// line change never clears it, so "أنا هون" reuses it (same 2-minute
@@ -234,9 +249,14 @@ class PassengerController extends Notifier<PassengerSession> {
   /// realtime partition is unsubscribed, and drivers, "my request" and the
   /// static geometry (route line, bubble, mask, office marker, bounds) are
   /// all dropped rather than carried across, so nothing from the old line can
-  /// survive on the new map.
+  /// survive on the new map. An active waiting presence (or an in-progress,
+  /// unconfirmed pickup selection) on the OLD line is never left behind
+  /// either: it is cancelled on the backend immediately, with no grace
+  /// period -- a waiting passenger must never accidentally remain visible on
+  /// a line they are no longer on.
   Future<void> _switchService() async {
     final gen = ++_gen;
+    await _cancelActiveRequestSilently();
     await _cleanup();
     if (gen != _gen) return;
     // Only service state is reset; the physical fix and permission carry over.
@@ -301,6 +321,15 @@ class PassengerController extends Notifier<PassengerSession> {
       if (restoredDirection != null && restoredDirection != startupDirection) {
         _listenDrivers(service.id);
         _listenMyRequest(user.id, service.id);
+      }
+      if (existing != null && existing.isActive) {
+        // Server state wins over local/cached state on refresh/reopen: an
+        // already-active presence resumes its heartbeat immediately (so it
+        // never lapses just because the app briefly reloaded) and never
+        // carries a live GPS watch, regardless of what the concurrent
+        // permission check above decided before this restore was known.
+        await _stopGps(reason: 'restored-waiting');
+        _ensureHeartbeat();
       }
     } catch (e) {
       state = state.copyWith(
@@ -372,6 +401,7 @@ class PassengerController extends Notifier<PassengerSession> {
         if (state.myRequest != null &&
             !list.any((r) => r.id == state.myRequest!.id && r.isActive)) {
           state = state.copyWith(clearRequest: true);
+          _stopHeartbeat();
           // Request finished (picked up / expired): resume live location.
           if (state.permission == LocationPermissionUi.granted) {
             unawaited(_ensureGpsWatch());
@@ -408,6 +438,83 @@ class PassengerController extends Notifier<PassengerSession> {
     // Last-known (within the freshness window) + one fresh fix, in the
     // background; both arrive through the fixes stream above.
     unawaited(_device.prepare());
+  }
+
+  /// Full stop, not just detach: cancels this controller's own listener AND
+  /// tells the shared device session to stop the underlying OS stream. A
+  /// "meet me here" pickup marker is never a continuous-tracking feature, so
+  /// this runs the instant one isn't legitimately needed any more (confirmed
+  /// presence, route/role switch, disposal) -- see docs/MAPS_AND_GEO.md
+  /// "Passenger pickup-location selection".
+  Future<void> _stopGps({String reason = ''}) async {
+    await _gpsSub?.cancel();
+    _gpsSub = null;
+    await _device.stopWatch(reason: reason);
+  }
+
+  /// Starts (or restarts) the WAITING liveness pulse. Idempotent: safe to
+  /// call repeatedly (e.g. from both a fresh confirm and a restored-on-
+  /// refresh request) without ever running two timers at once.
+  void _ensureHeartbeat() {
+    _heartbeat?.cancel();
+    _heartbeat = Timer.periodic(
+      ref.read(passengerHeartbeatIntervalProvider),
+      (_) => unawaited(_sendHeartbeat()),
+    );
+  }
+
+  void _stopHeartbeat() {
+    _heartbeat?.cancel();
+    _heartbeat = null;
+  }
+
+  Future<void> _sendHeartbeat() async {
+    final req = state.myRequest;
+    if (req == null || !req.isActive) {
+      _stopHeartbeat();
+      return;
+    }
+    try {
+      await ref.read(passengerRepositoryProvider).heartbeat(req.id);
+    } on ApiException catch (e) {
+      if (e.code == 'request_expired' || e.code == 'request_not_found' || e.code == 'invalid_transition') {
+        // The backend is authoritative: the grace period already elapsed (or
+        // the request ended some other way) before this heartbeat landed.
+        // The realtime channel normally clears this already; react here too
+        // in case that event hasn't arrived yet (e.g. a WebSocket hiccup).
+        _stopHeartbeat();
+        if (state.myRequest?.id == req.id) {
+          state = state.copyWith(clearRequest: true);
+          if (state.permission == LocationPermissionUi.granted) {
+            unawaited(_ensureGpsWatch());
+          }
+        }
+      }
+      // Any other failure (network blip, 5xx): stay silent and try again on
+      // the next tick -- a handful of missed heartbeats is exactly what the
+      // server-side grace period exists to absorb.
+    } catch (_) {
+      // Offline/timeout: same tolerance as above.
+    }
+  }
+
+  /// Best-effort, immediate cancel used only when the passenger is leaving
+  /// the passenger flow entirely (route switch, role switch) -- unlike
+  /// [cancelWaiting] this never resumes GPS afterward; the caller decides
+  /// what happens next. A failure here is not fatal: the server-side grace
+  /// period is the backstop if this particular call could not get through.
+  Future<void> _cancelActiveRequestSilently() async {
+    _stopHeartbeat();
+    final req = state.myRequest;
+    if (req == null) return;
+    try {
+      await ref.read(passengerRepositoryProvider).cancel(req.id);
+    } on ApiException catch (_) {
+      // Already gone (expired/cancelled/not found) or a transient failure:
+      // either way we are leaving regardless, so nothing more to do here.
+    } catch (_) {
+      // Offline: same as above.
+    }
   }
 
   /// Step 1 of "أنا هون": get a starting point (GPS when available) and open
@@ -558,10 +665,11 @@ class PassengerController extends Notifier<PassengerSession> {
             direction: state.direction,
           );
       state = state.copyWith(myRequest: req, busy: false, clearPickupSelection: true);
-      // Battery: no continuous tracking while standing and waiting.
-      await _gpsSub?.cancel();
-      _gpsSub = null;
-      await _device.stopWatch(reason: 'passenger-waiting');
+      // "Meet me here", not continuous tracking: no GPS watch while waiting,
+      // and the confirmed point survives entirely on the heartbeat below --
+      // never on a background location update.
+      await _stopGps(reason: 'passenger-waiting');
+      _ensureHeartbeat();
     } catch (e) {
       // The server independently re-validated and rejected the point (stale
       // client polygon, area flipped mid-session, tampered request, ...):
@@ -604,6 +712,7 @@ class PassengerController extends Notifier<PassengerSession> {
       }
       if (state.myRequest?.id == req.id) {
         state = state.copyWith(clearRequest: true, busy: false);
+        _stopHeartbeat();
       }
     } finally {
       if (state.busy) state = state.copyWith(busy: false);
@@ -616,16 +725,35 @@ class PassengerController extends Notifier<PassengerSession> {
 
   Future<void> leaveScreen() => _cleanup();
 
+  /// Passenger -> Driver (or any other full exit from the passenger role):
+  /// cancel an active waiting request immediately (no grace period), discard
+  /// an in-progress pickup selection, and fully release every passenger-side
+  /// resource (GPS, heartbeat, realtime subscriptions) -- called by the role
+  /// switch *before* navigating away, so a single session can never appear
+  /// as an active passenger while also operating as a driver. Idempotent and
+  /// safe even with nothing active.
+  Future<void> leaveForOtherRole() async {
+    await _cancelActiveRequestSilently();
+    await _cleanup();
+    state = state.copyWith(clearRequest: true, clearPickupSelection: true, busy: false);
+  }
+
+  /// Full resource teardown: realtime subscriptions AND the GPS watch AND
+  /// the heartbeat timer. Never touches the backend request itself (that is
+  /// only ever cancelled from an explicit action -- see
+  /// [_cancelActiveRequestSilently] / [cancelWaiting] -- so an incidental
+  /// disposal, e.g. a stray rebuild, can never silently cancel a legitimate
+  /// waiting presence; only leaving the passenger role/line does, and those
+  /// call sites cancel the backend request themselves before this runs).
   Future<void> _cleanup() async {
     final drivers = _driverRepo;
     final passengers = _passengerRepo;
-    final gps = _gpsSub;
     final driverSub = _driverSub;
     final wait = _waitSub;
-    _gpsSub = null;
     _driverSub = null;
     _waitSub = null;
-    await gps?.cancel();
+    _stopHeartbeat();
+    await _stopGps(reason: 'passenger-cleanup');
     await driverSub?.cancel();
     await wait?.cancel();
     await drivers.disposeWatch();

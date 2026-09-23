@@ -288,22 +288,31 @@ void main() {
     expect(device.ready.value, isFalse);
   });
 
-  test('passenger: service switch keeps the fresh fix and the OS stream', () async {
+  test('passenger: service switch keeps the physical fix but stops and restarts the GPS watch', () async {
+    // A passenger's GPS watch is tied to actually being on a line, not to the
+    // device session itself (unlike a driver's, which stays warm across a
+    // shift): switching lines must never leave the OLD line's watch running
+    // in the background -- see the passenger presence lifecycle audit. The
+    // cached physical fix is still device-level state and survives the
+    // switch, so the new line's watch resumes instantly with no new OS
+    // fix request.
     final (c, loc) = await _open();
     // Passenger opens after the driver warm-up already produced a fix.
     c.read(passengerControllerProvider);
     await _pump();
     final getCurrentBefore = loc.getCurrentCalls;
-    final watchBefore = loc.watchStarts;
-    expect(c.read(passengerControllerProvider).userLocation, isNotNull);
+    final stopsBefore = loc.stops;
+    final fixBefore = c.read(passengerControllerProvider).userLocation;
+    expect(fixBefore, isNotNull);
 
     await c.read(selectedServiceProvider.notifier).select(_svc('tira'));
     await _pump();
 
-    expect(c.read(passengerControllerProvider).userLocation, isNotNull,
-        reason: 'physical location is not reset by a line change');
-    expect(loc.getCurrentCalls, getCurrentBefore);
-    expect(loc.watchStarts, watchBefore);
-    expect(loc.stops, 0);
+    expect(c.read(passengerControllerProvider).userLocation, fixBefore,
+        reason: 'the physical fix itself is not reset by a line change');
+    expect(loc.getCurrentCalls, getCurrentBefore,
+        reason: 'the cached fix is still fresh, so no new OS fix request is needed');
+    expect(loc.stops, greaterThan(stopsBefore),
+        reason: 'the old line\'s GPS watch must be stopped, not left running');
   });
 }

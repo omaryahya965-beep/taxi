@@ -121,6 +121,12 @@ class Service(models.Model):
         validators=[MaxValueValidator(5000)],
     )
 
+    # No longer read by wait_here: WAITING presence expiry is now driven by
+    # settings.TRANSPORT["PASSENGER_STALE_TIMEOUT_MINUTES"] (a heartbeat-
+    # renewed grace period, the same for every service), not a per-service
+    # flat TTL from creation -- see passengers/lifecycle.py::wait_here and
+    # ::heartbeat. Kept on the model (admin-editable, still serialized) only
+    # because dropping it is a separate, unrelated schema change.
     request_ttl_min = models.PositiveIntegerField(
         "مدة صلاحية طلب الانتظار (دقيقة)", default=20, validators=[MinValueValidator(1), MaxValueValidator(240)]
     )

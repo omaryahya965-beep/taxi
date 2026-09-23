@@ -101,6 +101,12 @@ class PassengerApi {
 
   Future<Map<String, dynamic>> cancel(String requestId) async =>
       _map(await _client.post('/api/v1/passenger/request/$requestId/cancel/', auth: ApiAuth.guest));
+
+  /// Liveness pulse while WAITING (~every 20-30s from the client). A 409
+  /// means the server's grace period already elapsed -- the caller should
+  /// stop heartbeating and reconcile via [currentRequest], not retry.
+  Future<Map<String, dynamic>> heartbeat(String requestId) async =>
+      _map(await _client.post('/api/v1/passenger/request/$requestId/heartbeat/', auth: ApiAuth.guest));
 }
 
 class DriverApi {

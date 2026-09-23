@@ -138,6 +138,15 @@ class DjangoPassengerRepository implements PassengerRepository {
   }
 
   @override
+  Future<void> heartbeat(String requestId) async {
+    await backend.passengers.heartbeat(requestId);
+    // No store update needed: the response carries the same fields as
+    // before, just a later expires_at, and nothing observable to the UI
+    // changes -- a 409 (handled by the caller) is what signals the request
+    // is actually gone.
+  }
+
+  @override
   Future<void> disposeWatch() {
     // Detach synchronously so a watch started right after this call is untouched.
     _pruneTimer?.cancel();
