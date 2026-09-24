@@ -28,9 +28,10 @@ silent:
   `--office-from-point` takes the office from the single `Point` feature in
   the service-area file). No per-line command, model, class or branch.
 * The imported geometry is authoritative and is stored exactly as supplied.
-  Simplification is a **display** concern only (`_forDisplay()` stride
-  decimation in the Flutter map view); it never rewrites what the backend
-  serves or validates against.
+  Simplification is a **display** concern only (flutter_map's per-zoom
+  simplification of the route polyline, plus a 2000-point safety cap in
+  `_forDisplay()` that no real line comes near); it never rewrites what the
+  backend serves or validates against.
 
 ## Two independent input geometries (never mix these)
 
@@ -159,10 +160,13 @@ Layer order, bottom to top: OSM tiles → **outside-area mask** → service-area
 polygon (light-blue bubble) → service route polyline (static visual context
 only) → office landmark marker → operational markers.
 
-* **Outside-area mask**: one `fm.Polygon` whose outer ring is a rectangle
-  well past the service bounds (±1°) and whose `holePointsList` is the service-area shape(s) — the
-  tiles inside the hole are untouched; only the outside is tinted. Never
-  crops or re-renders tile data.
+* **Outside-area mask + bubble**: one `ServiceAreaLayer`
+  (`frontend/lib/services/map/service_area_layer.dart`) draws the mask (an
+  outer ring well past the service bounds, ±1°, with the service-area
+  shape(s) cut out, even-odd), then the light-blue bubble fill, then its
+  1.4 px border. Tiles inside the hole are untouched; only the outside is
+  tinted. It never crops or re-renders tile data. The fills are drawn
+  without anti-aliasing for speed on Flutter Web; see "Web rendering" below.
 * **Camera framing**: `RouteConfig.bounds` (server-computed area + padding)
   drives the initial framing (`initialCameraFit`, so the first frame is already framed), identically for passenger
   and driver. Never fit to GPS alone on initial load.
@@ -194,9 +198,9 @@ service-area/mask/route points far more often than necessary.
 
 The fix, entirely inside `OsmLiveMapView`'s `State`:
 
-* The outside-area mask, service-area bubble, service-route polyline, and
+* The mask + bubble (`ServiceAreaLayer`), service-route polyline, and
   office-landmark marker are each built **once**, in `_refreshServiceLayers`,
-  and cached as `Widget` fields (`_outsideMaskLayer`, `_areaPolygonLayer`,
+  and cached as `Widget` fields (`_serviceAreaLayer`,
   `_servicePolylineLayer`, `_officeMarkerLayer`) — rebuilt only when
   `RouteConfig` identity actually changes, never on a GPS tick or a realtime
   marker delta. `build()` reuses the exact same widget instances every other
@@ -225,25 +229,94 @@ The fix, entirely inside `OsmLiveMapView`'s `State`:
 * **Outside mask ring** is the service bounds ±1° (not ±85° world): same
   look, but coordinates stay small instead of ~1e8 px at high zoom.
   Display-only.
-* `_forDisplay()` additionally pre-reduces point counts (uniform stride
-  decimation, first/last point always kept) for the service-area shapes and
-  route polyline before they ever reach flutter_map — a coarse, deterministic
-  cap that keeps the baseline point count (and therefore memory and
-  first-simplify cost) bounded regardless of how many points the backend
-  legitimately returns for a large or finely-traced network. This is
-  **display-only**: it never touches `Service.route_geom` /
-  `service_area_geom`, PostGIS eligibility filtering, or backend validation,
-  all of which keep using the full authoritative geometry.
+* `_forDisplay()` is only a 2000-point safety cap (uniform stride
+  decimation above it). The real lines are drawn exactly as served (route
+  78 / 334 points, area 131 / 160). The old 120/200 cap halved the area
+  outline for no measurable gain: per-frame cost follows the pixels a shape
+  covers, not its vertex count. This is **display-only**: it never touches
+  `Service.route_geom` / `service_area_geom`, PostGIS eligibility
+  filtering, or backend validation.
 * Markers are unaffected by any of this — the marker layer is deliberately
   still rebuilt on every relevant change (that's the whole point of a live
   map), but `_mapMarkers()` already skips rebuilding the marker list itself
   when neither the marker set nor the clustering zoom step changed.
 
 Regression guard: `frontend/test/map_layer_stability_test.dart` asserts the
-outside-mask `PolygonLayer` widget instance is `identical()` across two
+`ServiceAreaLayer` widget instance is `identical()` across two
 builds that share the same `RouteConfig` but differ in markers (simulating a
 realtime delta, and separately an initial multi-marker snapshot) — if a
 future change reconstructs these layers per-build again, this test fails.
+
+## Web rendering (Flutter Web / CanvasKit)
+
+Production is a `flutter build web --release` (dart2js + CanvasKit, no
+`--wasm`; see `frontend/vercel.json`). On the web, every frame
+re-rasterises the whole scene: there is no raster cache and no partial
+repaint. So a single marker update costs a full frame, tiles and overlays
+included. What matters is (a) how expensive one frame is and (b) not
+producing frames or map widget work nobody asked for.
+
+**Measured bottleneck (2026-09-24).** Release build, headless Chrome on the
+real GPU, mobile emulation (390×844, DPR 3, 4× CPU throttle), real
+production geometry, 0 markers. Removing layers one at a time:
+
+| Variant | Pan FPS | Raster ms |
+|---|---|---|
+| Baseline | ~23 | ~25.5 |
+| No mask | ~30 | ~16.7 |
+| No bubble | ~28.5 | ~18.5 |
+| No geometry at all | ~56 | ~3.7 |
+| Tiles blocked | unchanged | unchanged |
+
+A tighter mask ring (±0.05°) changed nothing, and neither did
+`useAltRendering` (earcut per frame moved the cost into build). The cost is
+CanvasKit (no MSAA) rasterising an **anti-aliased** fill of a large concave
+path into a CPU coverage mask every frame, at full device resolution.
+`PolygonLayer` cannot turn anti-aliasing off, so `ServiceAreaLayer` draws
+the two fills with `isAntiAlias = false` (GPU stencil-and-cover) and keeps
+the anti-aliased border stroke on top. The border sits exactly on the fill
+edges, so screenshots before and after differ only by a sub-pixel border
+shift. The same layer with anti-aliased fills was as slow as baseline, which
+confirms that anti-aliasing, not the layer, was the cost. Result:
+
+| | Pan FPS | Raster ms | Zoom FPS |
+|---|---|---|---|
+| Before | ~23 | ~25.5 | ~20 |
+| After | ~32 | ~14.5 | ~28 |
+
+The remaining raster cost is mostly the anti-aliased route polyline and the
+bubble border (~3 ms each, throttled). They stay anti-aliased on purpose:
+aliasing on a 5 px line is visible at DPR 1.
+
+**Rebuild isolation.**
+* `OsmLiveMapView` caches its `MapOptions`, per route and tap mode, with
+  method tear-offs for the callbacks. flutter_map compares those callbacks
+  and `initialCameraFit` by identity, so the options used to look changed
+  on every build.
+* It also caches the `MarkerLayer` and the whole `FlutterMap` subtree,
+  reusing them whenever the options and the built marker list are
+  unchanged.
+* Both dashboards build their map `Consumer` once (`late final _mapLayer`),
+  so header and bottom-card state never reaches the map.
+
+Guarded exactly (framework rebuild hook, not timings) by
+`frontend/test/map_rebuild_budget_test.dart`, against the real dashboards:
+
+* 10 s idle: 0 map rebuilds.
+* A GPS tick or one realtime delta: 1 `OsmLiveMapView`, 1 `FlutterMap`,
+  1 `MarkerLayer`; tile, route and area layers 0.
+* A bottom-card-only change: 0 map rebuilds (it was 2 map + 2 marker
+  layers).
+
+**Benchmark harness** (not part of the app):
+`frontend/tool/map_bench/main.dart`, a separate entrypoint rendering the
+production `OsmLiveMapView` with a saved `GET /api/v1/services/<id>/`
+response and N synthetic markers through scripted phases
+(`idle|pan|zoom|one|burst`). It is driven over CDP by
+`frontend/tool/map_bench/run_bench.mjs`, which adds tile request counts
+and CPU time per phase. See the header of either file for usage. Numbers
+move ±15% run to run on a desktop machine, so repeat a variant before
+trusting a difference.
 
 ## Live-marker scalability
 
@@ -382,6 +455,8 @@ real browser geolocation silently took over instead).
 `frontend/test/map_and_privacy_test.dart` (mask/camera-constraint cases),
 `frontend/test/map_layer_stability_test.dart` (static layer widgets survive
 unrelated rebuilds and a multi-marker initial snapshot -- the mobile
-pan/zoom performance guard), `frontend/test/mobile_startup_test.dart` (no
+pan/zoom performance guard), `frontend/test/map_rebuild_budget_test.dart`
+(exact map rebuild counts in the real dashboards: idle, GPS tick, realtime
+delta, UI-only change), `frontend/test/mobile_startup_test.dart` (no
 fake self-location marker),
 `frontend/test/dev/dev_location_override_test.dart`.

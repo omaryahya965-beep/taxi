@@ -18,6 +18,7 @@ import 'package:service_map/providers/map_provider.dart';
 import 'package:service_map/providers/passenger_provider.dart';
 import 'package:service_map/repositories/django/django_mappers.dart';
 import 'package:service_map/services/dev/synthetic_markers.dart';
+import 'package:service_map/services/map/service_area_layer.dart';
 import 'package:service_map/services/map/map_controller.dart';
 import 'package:service_map/services/map/map_models.dart';
 import 'package:service_map/services/map/service_map_view.dart';
@@ -110,7 +111,7 @@ Widget _app(RouteConfig config) => ProviderScope(
       ),
     );
 
-fm.PolygonLayer _mask(WidgetTester t) => t.widgetList<fm.PolygonLayer>(find.byType(fm.PolygonLayer)).first;
+ServiceAreaLayer _mask(WidgetTester t) => t.widget<ServiceAreaLayer>(find.byType(ServiceAreaLayer));
 fm.PolylineLayer _route(WidgetTester t) => t.widget<fm.PolylineLayer>(find.byType(fm.PolylineLayer));
 fm.TileLayer _tiles(WidgetTester t) => t.widget<fm.TileLayer>(find.byType(fm.TileLayer));
 

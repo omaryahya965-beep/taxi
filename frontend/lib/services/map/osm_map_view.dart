@@ -12,6 +12,7 @@ import 'map_camera.dart';
 import 'map_controller.dart';
 import 'map_models.dart';
 import 'marker_clusterer.dart';
+import 'service_area_layer.dart';
 
 /// Live street map via OpenStreetMap tiles.
 ///
@@ -161,8 +162,7 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
   // hundred-plus-point) service-area/mask/route geometry, which is the
   // dominant cost behind pan/zoom jank on Android.
   RouteConfig? _routeSource;
-  Widget? _outsideMaskLayer;
-  Widget? _areaPolygonLayer;
+  Widget? _serviceAreaLayer;
   Widget? _servicePolylineLayer;
   Widget? _officeMarkerLayer;
 
@@ -375,18 +375,15 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
     } catch (_) {}
   }
 
-  /// Coarse, deterministic point-count reduction for DISPLAY ONLY -- never
-  /// touches the authoritative backend geometry, which is unaffected and
-  /// still used for eligibility/validation server-side (see
-  /// docs/MAPS_AND_GEO.md). flutter_map already re-simplifies per zoom level
-  /// on top of this (`simplificationTolerance`, cached internally per
-  /// zoom.floor()), but that cache is only worth anything if we stop
-  /// invalidating it -- see the class-level comment on the cached layer
-  /// fields below. This pre-reduction just keeps the baseline point count
-  /// (and therefore memory + first-simplify cost) bounded regardless of how
-  /// many points the backend legitimately returns for a large or
-  /// finely-traced service area.
-  static List<LatLng> _forDisplay(List<LatLng> points, {int maxPoints = 120}) {
+  /// Safety cap on point count for DISPLAY ONLY -- never touches the
+  /// authoritative backend geometry, which is still used unchanged for
+  /// eligibility/validation server-side (see docs/MAPS_AND_GEO.md). The real
+  /// lines are far below the cap (route 78/334, area 131/160 points) and are
+  /// drawn exactly as served: per-frame cost is dominated by the pixels a
+  /// shape covers, not its vertex count, so decimating them bought nothing
+  /// measurable and visibly cut corners (the old 120 cap halved the area
+  /// outline). The cap only bounds an unexpectedly huge future geometry.
+  static List<LatLng> _forDisplay(List<LatLng> points, {int maxPoints = 2000}) {
     if (points.length <= maxPoints) return points;
     final stride = (points.length / maxPoints).ceil();
     final reduced = [for (var i = 0; i < points.length; i += stride) points[i]];
@@ -413,42 +410,27 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
     // per shape: when the covered streets aren't all connected to the primary
     // route, the backend can legitimately return several disjoint outlines,
     // rendered as separate faint patches rather than joined by a stray line.
-    final areaPolygons = [
-      for (final shape in route?.serviceAreaShapes ?? const [])
-        if (shape.length >= 3)
-          fm.Polygon(
-            points: _forDisplay([
-              for (final p in shape) LatLng(p.latitude, p.longitude),
-            ]),
-            color: _serviceAreaFill,
-            borderColor: _serviceAreaBorder,
-            borderStrokeWidth: 1.4,
-          ),
-    ];
-    _areaPolygonLayer = areaPolygons.isEmpty
-        ? null
-        : fm.PolygonLayer(polygons: areaPolygons);
-
-    // Everything outside the service area reads as inactive territory: one
-    // huge outer ring (comfortably covering the world at any pan/zoom) with
-    // the service-area shape(s) cut out as holes, so only the area outside
-    // the blue bubble is tinted -- the tiles inside the hole are untouched,
-    // never cropped or re-rendered, just left showing through.
-    final holes = <List<LatLng>>[
+    final shapes = <List<LatLng>>[
       for (final shape in route?.serviceAreaShapes ?? const [])
         if (shape.length >= 3)
           _forDisplay([for (final p in shape) LatLng(p.latitude, p.longitude)]),
     ];
-    _outsideMaskLayer = holes.isEmpty
+    // Everything outside the service area reads as inactive territory: an
+    // outer ring well past the bounds with the service-area shape(s) cut out
+    // as holes, so only the area outside the blue bubble is tinted -- the
+    // tiles inside the hole are untouched, never cropped or re-rendered.
+    // Mask, bubble and its border are one ServiceAreaLayer: its fills skip
+    // anti-aliasing, which was the dominant per-frame cost on Flutter Web
+    // (see ServiceAreaLayer and docs/MAPS_AND_GEO.md "Web rendering").
+    _serviceAreaLayer = shapes.isEmpty
         ? null
-        : fm.PolygonLayer(
-            polygons: [
-              fm.Polygon(
-                points: _maskRing(route, holes),
-                holePointsList: holes,
-                color: _outsideAreaMaskColor,
-              ),
-            ],
+        : ServiceAreaLayer(
+            shapes: shapes,
+            maskRing: _maskRing(route, shapes),
+            maskColor: _outsideAreaMaskColor,
+            fillColor: _serviceAreaFill,
+            borderColor: _serviceAreaBorder,
+            borderWidth: 1.4,
           );
 
     final routePoints = route?.polylinePoints ?? const [];
@@ -459,7 +441,7 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
               fm.Polyline(
                 points: _forDisplay([
                   for (final p in routePoints) LatLng(p.latitude, p.longitude),
-                ], maxPoints: 200),
+                ]),
                 strokeWidth: 5.0,
                 color: _serviceRouteColor,
                 borderStrokeWidth: 1.5,
@@ -636,66 +618,97 @@ class _OsmLiveMapViewState extends State<OsmLiveMapView> with MapController {
     );
   }
 
+  // MapOptions compares its callbacks and initialCameraFit by identity, so a
+  // fresh MapOptions per build (new closures, new CameraFit) always looked
+  // "changed" and pushed a new state through FlutterMap's controller on every
+  // GPS tick or realtime delta. Built once per route / tap mode instead, with
+  // method tear-offs (equal across builds) for the callbacks.
+  fm.MapOptions? _options;
+  RouteConfig? _optionsRoute;
+  bool? _optionsHasTap;
+
+  fm.MapOptions get _mapOptions {
+    final hasTap = widget.onMapTap != null;
+    if (_options != null &&
+        identical(_optionsRoute, widget.routeConfig) &&
+        _optionsHasTap == hasTap) {
+      return _options!;
+    }
+    _optionsRoute = widget.routeConfig;
+    _optionsHasTap = hasTap;
+    return _options = fm.MapOptions(
+      // Bounds known at creation: the first frame is already framed on the
+      // service area -- no centre/zoom guess followed by a second camera move
+      // once the map reports ready.
+      initialCenter: _initialCenter,
+      initialZoom: _defaultZoom,
+      initialCameraFit: _initialCameraFit,
+      minZoom: _minZoom,
+      maxZoom: _maxZoom,
+      backgroundColor: const Color(0xFFE8EEF4),
+      cameraConstraint: _cameraConstraint,
+      onPositionChanged: _onPositionChanged,
+      onTap: hasTap ? _handleMapTap : null,
+      onMapReady: _handleMapReady,
+    );
+  }
+
+  void _handleMapTap(fm.TapPosition _, LatLng point) =>
+      widget.onMapTap?.call(MapLatLng(point.latitude, point.longitude));
+
+  void _handleMapReady() {
+    devLog(
+      '[MAP-STARTUP] onMapReady (map interactive, first tiles requested) at ${DateTime.now().toIso8601String()}',
+    );
+    _mapReady = true;
+    widget.onCreated?.call(this);
+    final route = widget.routeConfig;
+    if (!_framedAtCreation && route?.bounds != null) {
+      _fitRoute(route!);
+    }
+  }
+
+  // The FlutterMap subtree is reused as-is unless its options or marker list
+  // actually changed, so a rebuild that changes nothing on the map (e.g. a
+  // callback-only change from the dashboard) does no map work at all.
+  Widget? _mapWidget;
+  fm.MapOptions? _mapWidgetOptions;
+  List<fm.Marker>? _mapWidgetMarkers;
+
   @override
   Widget build(BuildContext context) {
     _refreshServiceLayers();
+    final options = _mapOptions;
+    final markers = _mapMarkers();
+    if (_mapWidget == null ||
+        !identical(options, _mapWidgetOptions) ||
+        !identical(markers, _mapWidgetMarkers)) {
+      _mapWidgetOptions = options;
+      _mapWidgetMarkers = markers;
+      _mapWidget = fm.FlutterMap(
+        mapController: _map,
+        options: options,
+        children: [
+          _tileLayer,
+          // Directly above the tiles: fades everything outside the service
+          // area without touching a single tile pixel, then the bubble and its
+          // border. Same cached widget instances across rebuilds unless the
+          // route actually changed -- see `_refreshServiceLayers`.
+          ?_serviceAreaLayer,
+          ?_servicePolylineLayer,
+          ?_officeMarkerLayer,
+          fm.MarkerLayer(markers: markers),
+          const fm.SimpleAttributionWidget(source: Text('OpenStreetMap')),
+        ],
+      );
+    }
 
     return Directionality(
       textDirection: TextDirection.ltr,
       child: RepaintBoundary(
         child: ColoredBox(
           color: const Color(0xFFE8EEF4),
-          child: SizedBox.expand(
-            key: _mapBoxKey,
-            child: fm.FlutterMap(
-              mapController: _map,
-              options: fm.MapOptions(
-                // Bounds known at creation: the first frame is already framed
-                // on the service area -- no centre/zoom guess followed by a
-                // second camera move once the map reports ready.
-                initialCenter: _initialCenter,
-                initialZoom: _defaultZoom,
-                initialCameraFit: _initialCameraFit,
-                minZoom: _minZoom,
-                maxZoom: _maxZoom,
-                backgroundColor: const Color(0xFFE8EEF4),
-                cameraConstraint: _cameraConstraint,
-                onPositionChanged: _onPositionChanged,
-                onTap: widget.onMapTap == null
-                    ? null
-                    : (_, point) => widget.onMapTap!(
-                        MapLatLng(point.latitude, point.longitude),
-                      ),
-                onMapReady: () {
-                  devLog(
-                    '[MAP-STARTUP] onMapReady (map interactive, first tiles requested) at ${DateTime.now().toIso8601String()}',
-                  );
-                  _mapReady = true;
-                  widget.onCreated?.call(this);
-                  final route = widget.routeConfig;
-                  if (!_framedAtCreation && route?.bounds != null) {
-                    _fitRoute(route!);
-                  }
-                },
-              ),
-              children: [
-                _tileLayer,
-                // Directly above the tiles: fades everything outside the
-                // service area without touching a single tile pixel. The
-                // service area itself is a hole in this polygon, so nothing
-                // is drawn over it -- the bubble, route and markers layered
-                // above are never dimmed by this. These are the same cached
-                // widget instances across rebuilds unless the route actually
-                // changed -- see `_refreshServiceLayers`.
-                ?_outsideMaskLayer,
-                ?_areaPolygonLayer,
-                ?_servicePolylineLayer,
-                ?_officeMarkerLayer,
-                fm.MarkerLayer(markers: _mapMarkers()),
-                const fm.SimpleAttributionWidget(source: Text('OpenStreetMap')),
-              ],
-            ),
-          ),
+          child: SizedBox.expand(key: _mapBoxKey, child: _mapWidget),
         ),
       ),
     );

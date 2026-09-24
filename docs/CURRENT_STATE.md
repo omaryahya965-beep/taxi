@@ -4,7 +4,11 @@ Snapshot, not history. Update this file after any substantial change instead
 of appending to it forever — if a section grows stale, rewrite it, don't
 accrete.
 
-_Last updated: 2026-09-23 (passenger presence lifecycle audit: WAITING
+_Last updated: 2026-09-24 (web map rendering performance pass: the
+outside-area mask and bubble are now drawn by `ServiceAreaLayer`, with
+non-anti-aliased fills, which were the measured dominant per-frame cost on
+Flutter Web; map rebuilds are isolated from dashboard UI state. See "Web
+rendering" in `MAPS_AND_GEO.md`). Previous: 2026-09-23 (passenger presence lifecycle audit: WAITING
 expiry is now a 5-minute heartbeat-renewed grace period, not a flat 20-minute
 TTL from "أنا هون", and route/role switches now cancel an active presence
 and fully stop the passenger's GPS/heartbeat immediately instead of leaving
@@ -19,6 +23,16 @@ same-position report to stale `flutter run` processes, not a code bug; full
 architecture/isolation/mobile-performance review found already-correct._
 
 ## What currently works (verified, not just implemented)
+
+* **Map pan/zoom on Flutter Web** (2026-09-24). Measured in a release
+  build under mobile emulation (DPR 3, 4× CPU), 0 markers: pan went from
+  ~23 to ~32 FPS (raster ~25.5 → ~14.5 ms per frame) and zoom from ~20 to
+  ~28 FPS. With 50 markers on desktop, pan went from ~73 to ~98 FPS with
+  no frames over 20 ms. The cause was anti-aliased fills of the mask and
+  bubble, not geometry size (78–334 points), tiles, or rebuilds.
+  Bottom-card state changes no longer rebuild the map at all. The
+  benchmark harness is in `frontend/tool/map_bench/`, and the rebuild
+  budget is in `frontend/test/map_rebuild_budget_test.dart`.
 
 * **Passenger WAITING presence expires on a 5-minute heartbeat grace period,
   not a flat 20-minute TTL from "أنا هون"** (2026-09-23): the passenger app
@@ -149,7 +163,7 @@ before relying on them for a decision.
 | Suite | Count | Command |
 |---|---|---|
 | Backend (`pytest`) | **165 passed** (actually executed, local PostGIS/Redis devstack) | as before, plus `test_pickup_location.py` (5, manual pickup-point contract) and `test_passenger_heartbeat.py` (11: `wait_here`/heartbeat grant the heartbeat-renewed grace period not a flat service TTL, long-wait-with-heartbeats never expires, no-heartbeat-for-the-grace-period expires, expired row leaves the driver snapshot, a heartbeat after expiry is rejected not resurrected, refresh/reopen reconciliation both ways, cancelled/ownership rejections). |
-| Flutter (`flutter test`) | **173 passed**, `flutter analyze`: 0 issues | as before, plus `pickup_location_test.dart` (10), `pickup_marker_interaction_test.dart` (3, map gesture wiring) and `passenger_presence_lifecycle_test.dart` (10: confirm stops GPS, heartbeat starts/stops correctly around confirm/cancel/expiry-via-rejected-heartbeat, route switch and role switch cancel immediately and stop GPS/heartbeat, a restored-on-refresh request resumes its heartbeat, repeated switching creates no duplicate timers). |
+| Flutter (`flutter test`) | **175 passed**, `flutter analyze`: 0 issues | as before, plus `map_rebuild_budget_test.dart` (2: exact map rebuild counts in both dashboards), plus `pickup_location_test.dart` (10), `pickup_marker_interaction_test.dart` (3, map gesture wiring) and `passenger_presence_lifecycle_test.dart` (10: confirm stops GPS, heartbeat starts/stops correctly around confirm/cancel/expiry-via-rejected-heartbeat, route switch and role switch cancel immediately and stop GPS/heartbeat, a restored-on-refresh request resumes its heartbeat, repeated switching creates no duplicate timers). |
 
 Re-run both after any backend or Flutter change — do not assume these
 numbers still hold once code has moved.

@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:service_map/models/profile.dart';
 import 'package:service_map/repositories/django/django_mappers.dart';
+import 'package:service_map/services/map/service_area_layer.dart';
 import 'package:service_map/services/map/osm_map_view.dart';
 import 'package:service_map/services/realtime/keyed_realtime_store.dart';
 import 'package:service_map/services/realtime/realtime_ws_client.dart';
@@ -63,15 +64,13 @@ void main() {
       await tester.pump();
       tester.takeException();
 
-      final polygonLayers = tester.widgetList<fm.PolygonLayer>(find.byType(fm.PolygonLayer));
-      final maskPolygon = polygonLayers
-          .expand((layer) => layer.polygons)
-          .firstWhere((p) => p.holePointsList != null && p.holePointsList!.isNotEmpty);
+      final mask = tester.widget<ServiceAreaLayer>(find.byType(ServiceAreaLayer));
 
-      // A world-covering outer ring with the service area cut out of it.
-      expect(maskPolygon.points.length, greaterThanOrEqualTo(4));
-      expect(maskPolygon.holePointsList, hasLength(1));
-      expect(maskPolygon.holePointsList!.single.length, config.serviceAreaShapes.single.length);
+      // A world-covering outer ring with the service area cut out of it, drawn
+      // from the full served outline (no display decimation).
+      expect(mask.maskRing.length, greaterThanOrEqualTo(4));
+      expect(mask.shapes, hasLength(1));
+      expect(mask.shapes.single.length, config.serviceAreaShapes.single.length);
     });
 
     testWidgets('no service area geometry -> no mask layer at all', (tester) async {
@@ -89,9 +88,7 @@ void main() {
       await tester.pump();
       tester.takeException();
 
-      final polygonLayers = tester.widgetList<fm.PolygonLayer>(find.byType(fm.PolygonLayer));
-      final hasMask = polygonLayers.expand((layer) => layer.polygons).any((p) => p.holePointsList != null);
-      expect(hasMask, isFalse);
+      expect(find.byType(ServiceAreaLayer), findsNothing);
     });
 
     testWidgets('the camera is constrained to the service-area bounds', (tester) async {

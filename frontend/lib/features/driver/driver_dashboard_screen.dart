@@ -301,6 +301,30 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
     }
   }
 
+  void _onMapCreated(MapController c) => setState(() => _map = c);
+
+  /// The map subtree, built once per screen and reused on every rebuild of
+  /// this dashboard, so cockpit/header state (loading, seat count, status
+  /// text) never reaches the map; only the providers it watches itself
+  /// (markers, route) rebuild it. On Flutter Web any rebuild that reaches the
+  /// map repaints the whole scene. See docs/MAPS_AND_GEO.md "Web rendering".
+  late final Widget _mapLayer = Consumer(
+    builder: (context, ref, _) {
+      final markers = ref.watch(driverMarkersProvider);
+      final routeConfig = ref.watch(routeConfigProvider).valueOrNull;
+      final here = _liveHere(ref.read(driverControllerProvider));
+      return ServiceMapView(
+        markers: markers,
+        routeConfig: routeConfig,
+        userLocation: here != null
+            ? MapLatLng(here.latitude, here.longitude)
+            : null,
+        onMarkerTap: _onMarkerTap,
+        onCreated: _onMapCreated,
+      );
+    },
+  );
+
   @override
   Widget build(BuildContext context) {
     // Only the fields shown outside the map: GPS ticks and marker changes do
@@ -327,24 +351,7 @@ class _DriverDashboardScreenState extends ConsumerState<DriverDashboardScreen> {
         fit: StackFit.expand,
         children: [
           // 1. Fullscreen Map (rebuilds only when markers or route change)
-          Positioned.fill(
-            child: Consumer(
-              builder: (context, ref, _) {
-                final markers = ref.watch(driverMarkersProvider);
-                final routeConfig = ref.watch(routeConfigProvider).valueOrNull;
-                final here = _liveHere(ref.read(driverControllerProvider));
-                return ServiceMapView(
-                  markers: markers,
-                  routeConfig: routeConfig,
-                  userLocation: here != null
-                      ? MapLatLng(here.latitude, here.longitude)
-                      : null,
-                  onMarkerTap: _onMarkerTap,
-                  onCreated: (c) => setState(() => _map = c),
-                );
-              },
-            ),
-          ),
+          Positioned.fill(child: _mapLayer),
 
           // 2. Top Floating Header (Route, Direction & Online Pill)
           Positioned(

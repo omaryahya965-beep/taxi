@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart' as fm;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:service_map/models/route_config.dart';
+import 'package:service_map/services/map/service_area_layer.dart';
 import 'package:service_map/services/map/map_models.dart';
 import 'package:service_map/services/map/osm_map_view.dart';
 
@@ -54,8 +55,8 @@ void main() {
     await tester.pump();
     tester.takeException(); // benign attribution-widget layout warning in the headless harness
 
-    fm.PolygonLayer maskBefore() =>
-        tester.widgetList<fm.PolygonLayer>(find.byType(fm.PolygonLayer)).first;
+    ServiceAreaLayer maskBefore() =>
+        tester.widget<ServiceAreaLayer>(find.byType(ServiceAreaLayer));
     final before = maskBefore();
 
     // Simulate an unrelated rebuild -- e.g. a realtime marker delta -- by
@@ -73,7 +74,7 @@ void main() {
 
     final after = maskBefore();
 
-    // Same RouteConfig -> the outside-mask PolygonLayer widget instance must
+    // Same RouteConfig -> the outside-mask ServiceAreaLayer widget instance must
     // be the exact object reused, not a freshly constructed equal one.
     expect(identical(before, after), isTrue,
         reason: 'reconstructing static layers on every unrelated rebuild defeats '
@@ -93,7 +94,7 @@ void main() {
     await tester.pumpWidget(build(const []));
     await tester.pump();
     tester.takeException();
-    final before = tester.widgetList<fm.PolygonLayer>(find.byType(fm.PolygonLayer)).first;
+    final before = tester.widget<ServiceAreaLayer>(find.byType(ServiceAreaLayer));
 
     // The REST snapshot then arrives all at once with several markers -- this
     // must be a single rebuild carrying the full marker list, and it must
@@ -109,7 +110,7 @@ void main() {
     await tester.pumpWidget(build(snapshot));
     await tester.pump();
     tester.takeException();
-    final after = tester.widgetList<fm.PolygonLayer>(find.byType(fm.PolygonLayer)).first;
+    final after = tester.widget<ServiceAreaLayer>(find.byType(ServiceAreaLayer));
 
     expect(identical(before, after), isTrue);
     // Clustering may merge nearby markers into fewer visual pins -- the point
@@ -136,7 +137,7 @@ void main() {
     await tester.pumpWidget(build(null));
     await tester.pump();
     tester.takeException();
-    final mask = tester.widgetList<fm.PolygonLayer>(find.byType(fm.PolygonLayer)).first;
+    final mask = tester.widget<ServiceAreaLayer>(find.byType(ServiceAreaLayer));
     final route = tester.widget<fm.PolylineLayer>(find.byType(fm.PolylineLayer));
     final tiles = tester.widget<fm.TileLayer>(find.byType(fm.TileLayer));
 
@@ -144,7 +145,7 @@ void main() {
       await tester.pumpWidget(build(badge));
       await tester.pump();
       tester.takeException();
-      expect(identical(tester.widgetList<fm.PolygonLayer>(find.byType(fm.PolygonLayer)).first, mask), isTrue);
+      expect(identical(tester.widget<ServiceAreaLayer>(find.byType(ServiceAreaLayer)), mask), isTrue);
       expect(identical(tester.widget<fm.PolylineLayer>(find.byType(fm.PolylineLayer)), route), isTrue);
       expect(identical(tester.widget<fm.TileLayer>(find.byType(fm.TileLayer)), tiles), isTrue);
     }

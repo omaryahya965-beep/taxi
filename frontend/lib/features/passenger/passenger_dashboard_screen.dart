@@ -327,6 +327,54 @@ class _PassengerDashboardScreenState
     );
   }
 
+  void _onMapCreated(MapController c) => setState(() => _map = c);
+
+  /// The map subtree, built once per screen and reused on every rebuild of
+  /// this dashboard, so header/bottom-card state ("أنت ظاهر للسائقين", busy,
+  /// timers...) never reaches the map; only the providers it watches itself
+  /// (markers, route, pickup mode) rebuild it. On Flutter Web any rebuild
+  /// that reaches the map repaints the whole scene. See docs/MAPS_AND_GEO.md
+  /// "Web rendering".
+  late final Widget _mapLayer = Consumer(
+    builder: (context, ref, _) {
+      final markers = ref.watch(passengerMarkersProvider);
+      final routeConfig = ref.watch(routeConfigProvider).valueOrNull;
+      final origin = ref.read(passengerControllerProvider).mapOrigin;
+      final pickingUp = ref.watch(
+        passengerControllerProvider.select((s) => s.pickupSelection != null),
+      );
+      return ServiceMapView(
+        markers: markers,
+        routeConfig: routeConfig,
+        userLocation: origin == null
+            ? null
+            : MapLatLng(origin.latitude, origin.longitude),
+        onMarkerTap: _openDriver,
+        onCreated: _onMapCreated,
+        // Pickup selection only: tap-to-place and drag-to-adjust the
+        // one movable marker. Both routes update through the same
+        // validated setter, never a raw write to the request.
+        onMapTap: pickingUp
+            ? (point) => ref
+                  .read(passengerControllerProvider.notifier)
+                  .updatePickupSelection(
+                    LatLngPoint(point.latitude, point.longitude),
+                  )
+            : null,
+        draggableMarkerId: pickingUp
+            ? kPickupSelectionMarkerId
+            : null,
+        onMarkerDrag: pickingUp
+            ? (point) => ref
+                  .read(passengerControllerProvider.notifier)
+                  .updatePickupSelection(
+                    LatLngPoint(point.latitude, point.longitude),
+                  )
+            : null,
+      );
+    },
+  );
+
   @override
   Widget build(BuildContext context) {
     // Only what the header and bottom card show: GPS ticks and driver movement
@@ -362,45 +410,7 @@ class _PassengerDashboardScreenState
         fit: StackFit.expand,
         children: [
           // 1. Fullscreen Geographic Base Map (rebuilds only on marker/route changes)
-          Positioned.fill(
-            child: Consumer(
-              builder: (context, ref, _) {
-                final markers = ref.watch(passengerMarkersProvider);
-                final routeConfig = ref.watch(routeConfigProvider).valueOrNull;
-                final origin = ref.read(passengerControllerProvider).mapOrigin;
-                final pickingUp = view.pickupActive;
-                return ServiceMapView(
-                  markers: markers,
-                  routeConfig: routeConfig,
-                  userLocation: origin == null
-                      ? null
-                      : MapLatLng(origin.latitude, origin.longitude),
-                  onMarkerTap: _openDriver,
-                  onCreated: (c) => setState(() => _map = c),
-                  // Pickup selection only: tap-to-place and drag-to-adjust the
-                  // one movable marker. Both routes update through the same
-                  // validated setter, never a raw write to the request.
-                  onMapTap: pickingUp
-                      ? (point) => ref
-                            .read(passengerControllerProvider.notifier)
-                            .updatePickupSelection(
-                              LatLngPoint(point.latitude, point.longitude),
-                            )
-                      : null,
-                  draggableMarkerId: pickingUp
-                      ? kPickupSelectionMarkerId
-                      : null,
-                  onMarkerDrag: pickingUp
-                      ? (point) => ref
-                            .read(passengerControllerProvider.notifier)
-                            .updatePickupSelection(
-                              LatLngPoint(point.latitude, point.longitude),
-                            )
-                      : null,
-                );
-              },
-            ),
-          ),
+          Positioned.fill(child: _mapLayer),
 
           // 2. Top Floating Header (Route, Direction Switcher & Availability)
           Positioned(
